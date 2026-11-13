@@ -373,15 +373,6 @@ let
           ]
         );
 
-        lua = super.lua.withPackages (
-          ps: with ps; [
-            busted
-            luafilesystem
-            luarocks
-            lua-lsp
-          ]
-        );
-
         jupyterhub = (
           super.python3.withPackages (
             p: with p; [

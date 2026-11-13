@@ -1156,18 +1156,24 @@ in
     avahi = {
       enable = prefs.enableAvahi;
       nssmdns4 = true;
-      ipv6 = false;
-      hostName = prefs.avahiHostname;
-      extraConfig = ''
-        [server]
-        deny-interfaces=virbr0,docker0
-      '';
-      publish = {
-        enable = true;
-        userServices = true;
-        addresses = true;
-        hinfo = true;
-        workstation = true;
+
+      settings = {
+        server = {
+          use-ipv6 = false;
+          host-name = prefs.avahiHostname;
+          deny-interfaces = [
+            "virbr0"
+            "docker0"
+          ];
+        };
+
+        publish = {
+          "disable-publishing" = false;
+          disable-user-service-publishing = false;
+          publish-addresses = true;
+          publish-hinfo = true;
+          publish-workstation = true;
+        };
       };
       extraServiceFiles =
         (builtins.foldl'
@@ -1207,7 +1213,6 @@ in
             </service-group>
           '';
         };
-
     };
     nfs = {
       settings = {

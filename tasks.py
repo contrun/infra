@@ -44,7 +44,7 @@ def get_nix_flags(system: str | None = None, extra_flags: str | None = None) -> 
     flags = []
     if system:
         flags.extend(["--system", system, "--extra-extra-platforms", system])
-    flags.extend(["--impure", "--show-trace", "--keep-going", "--print-build-logs"])
+    flags.extend(["--impure", "--show-trace", "--keep-going"])
     if extra_flags:
         flags.append(extra_flags)
     return " ".join(flags)
