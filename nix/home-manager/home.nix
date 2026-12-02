@@ -274,7 +274,6 @@ let
           "jq"
           "jless"
           "rq"
-          "coq"
           "bundix"
           "buildah"
           "ansible"
@@ -368,7 +367,6 @@ let
         "ettercap"
         "redsocks"
         "wget"
-        "ipget"
         "asciidoctor"
         "you-get"
         "uget"
@@ -506,7 +504,6 @@ let
         # "jfbview"
         # "jfbpdf"
         "djvulibre"
-        "djvu2pdf"
       ];
     }
     {
@@ -531,7 +528,6 @@ let
         "xclip"
         "kdePackages.kdeconnect-kde"
         "localsend"
-        "adbfs-rootless"
         "asciinema"
         "pcmanfm"
         "thunar"
@@ -681,7 +677,7 @@ in
       enable = true;
       scripts =
         with mpvScripts;
-        lib.mkIf stdenv.isLinux [
+        lib.mkIf stdenv.hostPlatform.isLinux [
           autosub
           autosubsync-mpv
           mpris
@@ -1334,6 +1330,7 @@ in
   };
 
   home.pointerCursor = {
+    enable = true;
     name = "Adwaita";
     package = pkgs.adwaita-icon-theme;
     size = 24;

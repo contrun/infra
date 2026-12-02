@@ -329,8 +329,6 @@ let
               en
               fr
               de
-              en-science
-              en-computers
             ]
           );
 
