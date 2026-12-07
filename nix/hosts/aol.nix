@@ -11,6 +11,7 @@
     enableTpmAgent = true;
   };
   prefs.sing-box.enable = true;
+  prefs.clash-verge.enable = true;
   prefs.ap = {
     enable = true;
     settings = {
