@@ -10,10 +10,20 @@ from pyinfra.operations import files, server, systemd
 
 setup_ssl_cert()
 
+CERT_PATH = "/etc/ssl/certs/ssl-cert.pem"
+KEY_PATH = "/etc/ssl/private/ssl-cert.key"
+
 entry = must_get_keepass_entry(
     group_name="network",
     entry_title="sing-box",
 )
+
+# Custom KeePass fields for VLESS Reality & TUIC
+# Generate once via: `sing-box generate uuid` and `sing-box generate reality-keypair`
+user_uuid = entry.custom_properties["uuid"]
+reality_private_key = entry.custom_properties["reality_private_key"]
+reality_short_id = entry.custom_properties.get("reality_short_id", "a1b2c3d4")
+reality_sni = entry.custom_properties.get("reality_sni", "www.microsoft.com")
 
 req = urllib.request.Request(
     "https://api.github.com/repos/SagerNet/sing-box/releases/latest",
@@ -64,23 +74,85 @@ CONFIG_JSON = json.dumps(
                 "type": "http",
                 "tag": "http-in",
                 "listen": "::",
-                "listen_port": 3330,
+                "listen_port": 2330,
                 "users": [{"username": entry.username, "password": entry.password}],
             },
             {
                 "type": "socks",
                 "tag": "socks-in",
                 "listen": "::",
-                "listen_port": 3331,
+                "listen_port": 2331,
                 "users": [{"username": entry.username, "password": entry.password}],
+            },
+            {
+                "type": "vless",
+                "tag": "vless-reality-in",
+                "listen": "::",
+                "listen_port": 2332,
+                "users": [
+                    {
+                        "uuid": user_uuid,
+                        "flow": "xtls-rprx-vision",
+                    }
+                ],
+                "tls": {
+                    "enabled": True,
+                    "server_name": reality_sni,
+                    "reality": {
+                        "enabled": True,
+                        "handshake": {
+                            "server": reality_sni,
+                            "server_port": 2443,
+                        },
+                        "private_key": reality_private_key,
+                        "short_id": [reality_short_id],
+                    },
+                },
             },
             {
                 "type": "shadowsocks",
                 "tag": "ss-in",
                 "listen": "::",
-                "listen_port": 3333,
+                "listen_port": 2333,
                 "method": "chacha20-ietf-poly1305",
                 "password": entry.password,
+            },
+            {
+                "type": "hysteria2",
+                "tag": "hy2-in",
+                "listen": "::",
+                "listen_port": 2334,
+                "users": [
+                    {
+                        "name": entry.username,
+                        "password": entry.password,
+                    }
+                ],
+                "tls": {
+                    "enabled": True,
+                    "certificate_path": CERT_PATH,
+                    "key_path": KEY_PATH,
+                },
+            },
+            {
+                "type": "tuic",
+                "tag": "tuic-in",
+                "listen": "::",
+                "listen_port": 2335,
+                "users": [
+                    {
+                        "name": entry.username,
+                        "uuid": user_uuid,
+                        "password": entry.password,
+                    }
+                ],
+                "congestion_control": "bbr",
+                "tls": {
+                    "enabled": True,
+                    "alpn": ["h3"],
+                    "certificate_path": CERT_PATH,
+                    "key_path": KEY_PATH,
+                },
             },
         ],
         "outbounds": [{"type": "direct", "tag": "direct"}],
@@ -94,6 +166,12 @@ config_file = files.put(
     dest="/etc/sing-box/config.json",
     mode="600",
 )
+
+if config_file.changed:
+    server.shell(
+        name="Validate sing-box configuration",
+        commands=["/usr/local/bin/sing-box check -c /etc/sing-box/config.json"],
+    )
 
 SYSTEMD_SERVICE = """[Unit]
 Description=sing-box service
