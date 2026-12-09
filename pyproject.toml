@@ -1,0 +1,29 @@
+[project]
+name = "root"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "YI", email = "uuuuuu@protonmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "infra",
+    "invoke>=3.0.3",
+]
+
+[project.scripts]
+root = "tasks:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["tasks.py"]
+
+[tool.uv.sources]
+infra = { workspace = true }
+
+[tool.uv.workspace]
+members = ["pyinfra"]

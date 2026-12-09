@@ -447,7 +447,11 @@ def flyctl_deploy(c: Context, service):
 # --- CLI Entrypoint ---
 # Automatically collect all tasks defined in this module
 ns = Collection.from_module(sys.modules[__name__])
-ns.default = "nixos_deploy"
+
+
+def main() -> None:
+    Program(namespace=ns, version="1.0.0").run()
+
 
 if __name__ == "__main__":
-    Program(namespace=ns, version="1.0.0").run()
+    main()
