@@ -136,19 +136,20 @@ def edit_pyinfra_inventory(c: Context):
 
 
 @task
-def deploy_pyinfra_task(c: Context, task: str):
-    """Decrypt sops encrypted pyinfra inventory file and edit it."""
+def deploy_pyinfra_task(c: Context, task: str, force: bool = False):
+    """Run a pyinfra deployment task against production inventory."""
     age_key_files = [HOME_DIR / ".config" / "sops" / "age" / "tpm_key.txt"]
     age_key_file = next(iter([k for k in age_key_files if k.exists()]), None)
     env = {}
     args = get_passthru_args_from_argv()
     if age_key_file:
-        env["SOPS_AGE_KEY_FILE"] = age_key_file
+        env["SOPS_AGE_KEY_FILE"] = str(age_key_file)
+    cmd = ["uv", "run", "pyinfra"]
+    if force:
+        cmd.extend(["--data", "force=true"])
+    cmd.extend(["inventory.make_prod", f"tasks/{task}.py", *args])
     with c.cd(PYINFRA_DIR):
-        c.run(
-            f"uv run pyinfra inventory.make_prod tasks/{task}.py {shlex.join(args)}".strip(),
-            env=env,
-        )
+        c.run(shlex.join(cmd), env=env)
 
 
 # --- Chezmoi Management Tasks ---
