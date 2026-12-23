@@ -10,6 +10,7 @@
 let
   cfg = config.prefs.microvmIsolation;
   subnet = cfg.subnetPrefix;
+  wgSubnet = cfg.wgProxy.subnetPrefix;
 
   mkVmOption =
     {
@@ -18,6 +19,8 @@ let
       defaultVcpu,
       defaultMem,
       defaultHostOctet,
+      defaultUseProxy ? false,
+      defaultProxyOnly ? false,
     }:
     {
       enable = lib.mkOption {
@@ -45,6 +48,22 @@ let
         default = "${subnet}.${toString defaultHostOctet}";
         defaultText = lib.literalExpression ''"\${config.prefs.microvmIsolation.subnetPrefix}.${toString defaultHostOctet}"'';
         description = "Static IPv4 address of the ${description} MicroVM on microbr0.";
+      };
+      wgIp = lib.mkOption {
+        type = lib.types.str;
+        default = "${wgSubnet}.${toString defaultHostOctet}";
+        defaultText = lib.literalExpression ''"\${config.prefs.microvmIsolation.wgProxy.subnetPrefix}.${toString defaultHostOctet}"'';
+        description = "Static IPv4 address of the ${description} MicroVM inside the wg-proxy WireGuard tunnel.";
+      };
+      useProxy = lib.mkOption {
+        type = lib.types.bool;
+        default = defaultUseProxy;
+        description = "Auto-start wg-proxy on boot inside the ${description} MicroVM to route all traffic through netproxy. Toggleable at runtime via `vm-proxy on|off <vm>`.";
+      };
+      proxyOnly = lib.mkOption {
+        type = lib.types.bool;
+        default = defaultProxyOnly;
+        description = "Enforce a host-level killswitch blocking direct internet egress from this MicroVM so it can only reach the internet via netproxy's WireGuard tunnel.";
       };
     };
 
@@ -96,6 +115,40 @@ in
       description = "IPv4 /24 prefix for the dedicated microbr0 bridge.";
     };
 
+    wgProxy = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enable WireGuard-based per-MicroVM transparent proxy routing through the netproxy MicroVM.";
+      };
+      subnetPrefix = lib.mkOption {
+        type = lib.types.str;
+        default = "10.178.0";
+        description = "IPv4 /24 prefix for the wg-proxy WireGuard tunnel between MicroVMs and netproxy.";
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 51820;
+        description = "UDP listen port for wg-proxy inside the netproxy MicroVM.";
+      };
+      keyDir = lib.mkOption {
+        type = lib.types.path;
+        default = "/var/lib/microvms-wg";
+        description = "Host directory storing auto-generated per-MicroVM WireGuard keypairs (outside /nix/store).";
+      };
+      hostIp = lib.mkOption {
+        type = lib.types.str;
+        default = "${wgSubnet}.2";
+        defaultText = lib.literalExpression ''"\${config.prefs.microvmIsolation.wgProxy.subnetPrefix}.2"'';
+        description = "Optional WireGuard tunnel IP for the host itself (used when toggling `vm-proxy on host`).";
+      };
+      enableHostAutoStart = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Auto-start wg-proxy on the host at boot (routes all host internet traffic through netproxy). Disabled by default; toggle anytime via `vm-proxy on|off host`.";
+      };
+    };
+
     enableNetproxyLocalForward = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -109,19 +162,35 @@ in
     };
 
     vms = {
-      netproxy = mkVmOption {
-        description = "netproxy (sing-box proxy/TLS isolation)";
-        defaultAutostart = true;
-        defaultVcpu = 2;
-        defaultMem = 1024;
-        defaultHostOctet = 11;
-      };
+      netproxy =
+        (mkVmOption {
+          description = "netproxy (sing-box TUN + WireGuard proxy gateway)";
+          defaultAutostart = true;
+          defaultVcpu = 2;
+          defaultMem = 1024;
+          defaultHostOctet = 11;
+          defaultUseProxy = false;
+        })
+        // {
+          wgIp = lib.mkOption {
+            type = lib.types.str;
+            default = "${wgSubnet}.1";
+            defaultText = lib.literalExpression ''"\${config.prefs.microvmIsolation.wgProxy.subnetPrefix}.1"'';
+            description = "WireGuard gateway IP of the netproxy MicroVM inside wg-proxy.";
+          };
+          enableTunProxy = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Start sing-box (with its TUN interface) automatically inside netproxy. Toggleable live via `vm-proxy tun on|off`.";
+          };
+        };
       fileshare = mkVmOption {
         description = "fileshare (Samba SMB3 / vsftpd isolation)";
         defaultAutostart = false;
         defaultVcpu = 2;
         defaultMem = 1024;
         defaultHostOctet = 10;
+        defaultUseProxy = false;
       };
       browser = mkVmOption {
         description = "browser (untrusted web browsing via waypipe)";
@@ -129,6 +198,7 @@ in
         defaultVcpu = 4;
         defaultMem = 4096;
         defaultHostOctet = 20;
+        defaultUseProxy = true;
       };
       aidev = mkVmOption {
         description = "aidev (AI coding agents & untrusted repo isolation)";
@@ -136,6 +206,7 @@ in
         defaultVcpu = 6;
         defaultMem = 8192;
         defaultHostOctet = 30;
+        defaultUseProxy = true;
       };
     };
   };

@@ -20,12 +20,19 @@ let
   subnet = isolationCfg.subnetPrefix or "10.177.0";
   gateway = "${subnet}.1";
   vmsCfg = isolationCfg.vms or { };
+  wgCfg = isolationCfg.wgProxy or { };
+
+  wgEnabled = wgCfg.enable or true;
+  wgSubnet = wgCfg.subnetPrefix or "10.178.0";
+  wgPort = wgCfg.port or 51820;
+  wgKeyDir = wgCfg.keyDir or "/var/lib/microvms-wg";
 
   vmOpt =
     name: field: default:
     (vmsCfg.${name} or { }).${field} or default;
 
   netproxyIp = vmOpt "netproxy" "ip" "${subnet}.11";
+  netproxyWgIp = vmOpt "netproxy" "wgIp" "${wgSubnet}.1";
   dnsServers = [
     "1.1.1.1"
     "9.9.9.9"
@@ -35,6 +42,80 @@ let
   ownerUid = prefs.ownerUid or 1000;
   ownerHome = prefs.home or "/home/e";
   sshKeys = (prefs.privilegedKeys or [ ]) ++ (prefs.authorizedKeys or [ ]);
+
+  # WireGuard client module attached to each non-netproxy MicroVM.
+  # Starting `wg-proxy.service` routes 0.0.0.0/0 transparently through netproxy (while keeping
+  # local 10.177.0.0/24 host SSH untouched via suppress_prefixlength 0).
+  # Stopping `wg-proxy.service` reverts instantly to direct NAT (unless host proxyOnly killswitch is set).
+  mkWgProxyClient =
+    {
+      name,
+      wgIp,
+      autoStart,
+    }:
+    lib.optionalAttrs wgEnabled {
+      microvm.shares = [
+        {
+          proto = "virtiofs";
+          tag = "wg-keys";
+          source = "${wgKeyDir}/${name}";
+          mountPoint = "/run/wg-proxy-keys";
+          readOnly = true;
+        }
+      ];
+
+      boot.kernel.sysctl = {
+        "net.ipv4.conf.all.rp_filter" = 2;
+        "net.ipv4.conf.default.rp_filter" = 2;
+      };
+
+      systemd.services.wg-proxy = {
+        description = "Transparent WireGuard proxy tunnel to netproxy MicroVM";
+        after = [ "network-online.target" ];
+        wants = [ "network-online.target" ];
+        wantedBy = lib.optional autoStart "multi-user.target";
+        unitConfig.ConditionPathExists = [
+          "/run/wg-proxy-keys/private.key"
+          "/run/wg-proxy-keys/netproxy.pub"
+        ];
+        path = [
+          pkgs.iproute2
+          pkgs.wireguard-tools
+          pkgs.coreutils
+        ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          set -euo pipefail
+          ip link del dev wg-proxy 2>/dev/null || true
+          ip link add dev wg-proxy type wireguard
+          ip address add ${wgIp}/24 dev wg-proxy
+          wg set wg-proxy \
+            private-key /run/wg-proxy-keys/private.key \
+            fwmark 51820 \
+            peer "$(cat /run/wg-proxy-keys/netproxy.pub)" \
+            endpoint "${netproxyIp}:${toString wgPort}" \
+            allowed-ips 0.0.0.0/0 \
+            persistent-keepalive 25
+          ip link set mtu 1420 up dev wg-proxy
+          ip route replace default dev wg-proxy table 51820
+          ip rule del table main suppress_prefixlength 0 priority 90 2>/dev/null || true
+          ip rule del not fwmark 51820 table 51820 priority 100 2>/dev/null || true
+          ip rule add table main suppress_prefixlength 0 priority 90
+          ip rule add not fwmark 51820 table 51820 priority 100
+        '';
+        preStop = ''
+          ip rule del table main suppress_prefixlength 0 priority 90 2>/dev/null || true
+          ip rule del not fwmark 51820 table 51820 priority 100 2>/dev/null || true
+          ip route flush table 51820 2>/dev/null || true
+          ip link del dev wg-proxy 2>/dev/null || true
+        '';
+      };
+
+      environment.systemPackages = [ pkgs.wireguard-tools ];
+    };
 
   # Common baseline shared by all security-compartmentalized MicroVMs.
   mkBaseGuest =
@@ -135,8 +216,11 @@ let
 in
 {
   # ---------------------------------------------------------------------------
-  # 1. netproxy: Isolates root network proxy / TLS / packet parsing (sing-box)
+  # 1. netproxy: WireGuard gateway + sing-box TUN proxy (optional/toggleable)
   #    Replaces bare-metal root sing-box & clash-verge on host.
+  #    - Accepts wg-proxy tunnels from client MicroVMs (and optionally host).
+  #    - When sing-box is running (with TUN), captures all forwarded traffic transparently.
+  #    - When sing-box is stopped, NAT-forwards wg-proxy traffic directly to the internet.
   # ---------------------------------------------------------------------------
   netproxy = {
     inherit pkgs;
@@ -158,7 +242,14 @@ in
             mountPoint = "/etc/sing-box";
             readOnly = true;
           }
-        ];
+        ]
+        ++ lib.optional wgEnabled {
+          proto = "virtiofs";
+          tag = "wg-keys";
+          source = "${wgKeyDir}/netproxy";
+          mountPoint = "/run/wg-proxy-keys";
+          readOnly = true;
+        };
         extraVolumes = [
           {
             image = "netproxy-var.img";
@@ -169,11 +260,97 @@ in
         ];
       })
       {
+        boot.kernel.sysctl = {
+          "net.ipv4.ip_forward" = 1;
+          "net.ipv4.conf.all.rp_filter" = 2;
+          "net.ipv4.conf.default.rp_filter" = 2;
+        };
+
+        networking.nftables.enable = true;
+
+        # Expose WireGuard (51820/udp), mixed HTTP/SOCKS5 proxy (7890), and SSH (22).
+        networking.firewall = {
+          checkReversePath = "loose";
+          filterForward = true;
+          allowedTCPPorts = [
+            22
+            7890
+          ];
+          allowedUDPPorts = [
+            7890
+          ]
+          ++ lib.optional wgEnabled wgPort;
+
+          # Strict peer-to-peer and RFC1918/Tailscale isolation inside the WireGuard tunnel:
+          # - Client VMs on wg-proxy CANNOT talk to each other.
+          # - Client VMs on wg-proxy CANNOT reach RFC1918 LANs or Tailscale.
+          # - Public internet traffic is forwarded (captured by singtun when sing-box is up,
+          #   or NATed directly out eth0/en* when sing-box is stopped).
+          extraForwardRules = ''
+            iifname "wg-proxy" oifname "wg-proxy" drop comment "Block peer-to-peer traffic between MicroVMs"
+            iifname "wg-proxy" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop comment "Block tunnel peers from private/LAN/Tailscale"
+            iifname "wg-proxy" accept comment "Allow tunnel peers to public internet or singtun"
+            iifname "singtun*" oifname "wg-proxy" accept comment "Allow sing-box TUN replies to tunnel peers"
+          '';
+        };
+
+        # Masquerade direct outbound traffic from wg-proxy (when sing-box TUN is stopped)
+        # while preserving real peer source IPs into singtun* (enabling per-VM sing-box rules).
+        networking.nftables.tables.wg-nat = {
+          family = "ip";
+          content = ''
+            chain postrouting {
+              type nat hook postrouting priority srcnat; policy accept;
+              ip saddr ${wgSubnet}.0/24 oifname != { "wg-proxy", "singtun*" } masquerade
+            }
+          '';
+        };
+
+        systemd.services.wg-proxy = lib.mkIf wgEnabled {
+          description = "WireGuard proxy gateway server inside netproxy MicroVM";
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          wantedBy = [ "multi-user.target" ];
+          unitConfig.ConditionPathExists = [
+            "/run/wg-proxy-keys/private.key"
+            "/run/wg-proxy-keys/peers.conf"
+          ];
+          path = [
+            pkgs.iproute2
+            pkgs.wireguard-tools
+            pkgs.coreutils
+          ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = ''
+            set -euo pipefail
+            ip link del dev wg-proxy 2>/dev/null || true
+            ip link add dev wg-proxy type wireguard
+            ip address add ${netproxyWgIp}/24 dev wg-proxy
+            wg set wg-proxy \
+              listen-port ${toString wgPort} \
+              private-key /run/wg-proxy-keys/private.key
+            wg addconf wg-proxy /run/wg-proxy-keys/peers.conf
+            ip link set mtu 1420 up dev wg-proxy
+          '';
+          preStop = ''
+            ip link del dev wg-proxy 2>/dev/null || true
+          '';
+        };
+
         services.sing-box.enable = true;
 
         systemd.services.sing-box = {
-          after = [ "network-online.target" ];
+          after = [
+            "network-online.target"
+            "wg-proxy.service"
+          ];
           wants = [ "network-online.target" ];
+          wantedBy = lib.mkForce (
+            lib.optional (vmOpt "netproxy" "enableTunProxy" true) "multi-user.target"
+          );
           unitConfig.ConditionPathExists = "/etc/sing-box/config.json";
           serviceConfig = {
             ExecStartPre = lib.mkForce [ "" ];
@@ -186,19 +363,12 @@ in
           };
         };
 
-        # Only expose mixed proxy port (7890) and SSH (22) inside the MicroVM subnet.
-        networking.firewall = {
-          allowedTCPPorts = [
-            22
-            7890
-          ];
-          allowedUDPPorts = [ 7890 ];
-        };
-
         environment.systemPackages = with pkgs; [
           sing-box
+          wireguard-tools
           curl
           iproute2
+          nftables
         ];
       }
     ];
@@ -238,6 +408,11 @@ in
             size = 2048;
           }
         ];
+      })
+      (mkWgProxyClient {
+        name = "fileshare";
+        wgIp = vmOpt "fileshare" "wgIp" "${wgSubnet}.10";
+        autoStart = vmOpt "fileshare" "useProxy" false;
       })
       {
         users.users.share = {
@@ -297,6 +472,7 @@ in
   # 3. browser: Isolated untrusted web browsing (Wayland forwarded via waypipe)
   #    Zero access to host /home/e, ~/.ssh, ~/.gnupg, or ZFS.
   #    Only ~/Downloads/browser-vm is shared for explicit file exchange.
+  #    Proxy routing controlled transparently at L3 via wg-proxy (`vm-proxy on|off browser`).
   # ---------------------------------------------------------------------------
   browser = {
     inherit pkgs;
@@ -328,6 +504,11 @@ in
           }
         ];
       })
+      (mkWgProxyClient {
+        name = "browser";
+        wgIp = vmOpt "browser" "wgIp" "${wgSubnet}.20";
+        autoStart = vmOpt "browser" "useProxy" true;
+      })
       {
         users.users.user = {
           isNormalUser = true;
@@ -350,10 +531,6 @@ in
           ELECTRON_OZONE_PLATFORM_HINT = "wayland";
           GDK_BACKEND = "wayland";
           QT_QPA_PLATFORM = "wayland";
-          HTTP_PROXY = "http://${netproxyIp}:7890";
-          HTTPS_PROXY = "http://${netproxyIp}:7890";
-          ALL_PROXY = "socks5h://${netproxyIp}:7890";
-          NO_PROXY = "localhost,127.0.0.1,${subnet}.0/24";
         };
 
         environment.systemPackages = with pkgs; [
@@ -374,6 +551,7 @@ in
   # 4. aidev: Isolated AI coding agents, MCP servers, & untrusted repositories
   #    Protects host credentials/keys/repos from prompt injection & supply-chain RCE.
   #    Only ~/Workspace/sandbox is mounted at /workspace.
+  #    Proxy routing controlled transparently at L3 via wg-proxy (`vm-proxy on|off aidev`).
   # ---------------------------------------------------------------------------
   aidev = {
     inherit pkgs;
@@ -410,6 +588,11 @@ in
             size = 16384;
           }
         ];
+      })
+      (mkWgProxyClient {
+        name = "aidev";
+        wgIp = vmOpt "aidev" "wgIp" "${wgSubnet}.30";
+        autoStart = vmOpt "aidev" "useProxy" true;
       })
       {
         microvm = {
@@ -453,10 +636,6 @@ in
           EDITOR = "nvim";
           NIXOS_OZONE_WL = "1";
           ELECTRON_OZONE_PLATFORM_HINT = "wayland";
-          HTTP_PROXY = "http://${netproxyIp}:7890";
-          HTTPS_PROXY = "http://${netproxyIp}:7890";
-          ALL_PROXY = "socks5h://${netproxyIp}:7890";
-          NO_PROXY = "localhost,127.0.0.1,${subnet}.0/24";
         };
 
         nix.settings.experimental-features = [
