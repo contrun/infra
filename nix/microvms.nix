@@ -7,6 +7,7 @@
   nixpkgsConfig ? {
     allowUnfree = true;
   },
+  isolationCfg ? { },
 }:
 let
   pkgs = import nixpkgs {
@@ -16,9 +17,15 @@ let
   };
   lib = pkgs.lib;
 
-  subnet = "10.177.0";
+  subnet = isolationCfg.subnetPrefix or "10.177.0";
   gateway = "${subnet}.1";
-  netproxyIp = "${subnet}.11";
+  vmsCfg = isolationCfg.vms or { };
+
+  vmOpt =
+    name: field: default:
+    (vmsCfg.${name} or { }).${field} or default;
+
+  netproxyIp = vmOpt "netproxy" "ip" "${subnet}.11";
   dnsServers = [
     "1.1.1.1"
     "9.9.9.9"
@@ -133,7 +140,7 @@ in
   # ---------------------------------------------------------------------------
   netproxy = {
     inherit pkgs;
-    autostart = true;
+    autostart = vmOpt "netproxy" "autostart" true;
 
     config = lib.mkMerge [
       (mkBaseGuest {
@@ -141,8 +148,8 @@ in
         ip = netproxyIp;
         mac = "02:00:00:17:70:11";
         cid = 11;
-        vcpu = 2;
-        mem = 1024;
+        vcpu = vmOpt "netproxy" "vcpu" 2;
+        mem = vmOpt "netproxy" "mem" 1024;
         extraShares = [
           {
             proto = "virtiofs";
@@ -204,16 +211,16 @@ in
   # ---------------------------------------------------------------------------
   fileshare = {
     inherit pkgs;
-    autostart = false;
+    autostart = vmOpt "fileshare" "autostart" false;
 
     config = lib.mkMerge [
       (mkBaseGuest {
         name = "fileshare";
-        ip = "${subnet}.10";
+        ip = vmOpt "fileshare" "ip" "${subnet}.10";
         mac = "02:00:00:17:70:10";
         cid = 10;
-        vcpu = 2;
-        mem = 1024;
+        vcpu = vmOpt "fileshare" "vcpu" 2;
+        mem = vmOpt "fileshare" "mem" 1024;
         extraShares = [
           {
             proto = "virtiofs";
@@ -293,16 +300,16 @@ in
   # ---------------------------------------------------------------------------
   browser = {
     inherit pkgs;
-    autostart = false;
+    autostart = vmOpt "browser" "autostart" false;
 
     config = lib.mkMerge [
       (mkBaseGuest {
         name = "browser";
-        ip = "${subnet}.20";
+        ip = vmOpt "browser" "ip" "${subnet}.20";
         mac = "02:00:00:17:70:20";
         cid = 20;
-        vcpu = 4;
-        mem = 4096;
+        vcpu = vmOpt "browser" "vcpu" 4;
+        mem = vmOpt "browser" "mem" 4096;
         extraShares = [
           {
             proto = "virtiofs";
@@ -370,16 +377,16 @@ in
   # ---------------------------------------------------------------------------
   aidev = {
     inherit pkgs;
-    autostart = false;
+    autostart = vmOpt "aidev" "autostart" false;
 
     config = lib.mkMerge [
       (mkBaseGuest {
         name = "aidev";
-        ip = "${subnet}.30";
+        ip = vmOpt "aidev" "ip" "${subnet}.30";
         mac = "02:00:00:17:70:30";
         cid = 30;
-        vcpu = 6;
-        mem = 8192;
+        vcpu = vmOpt "aidev" "vcpu" 6;
+        mem = vmOpt "aidev" "mem" 8192;
         extraShares = [
           {
             proto = "virtiofs";
