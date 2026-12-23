@@ -97,12 +97,6 @@ in
       description = "Disable high-risk root daemons on the bare-metal host (Samba, NFS, vsftpd, Waydroid, cups-browsed) in favor of isolated MicroVMs.";
     };
 
-    disableAutoLogin = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Remove greetd passwordless initial_session auto-login on the host.";
-    };
-
     dropPrivilegedUserGroups = lib.mkOption {
       type = lib.types.bool;
       default = true;

@@ -52,16 +52,6 @@ in
         };
       })
 
-      # Require authentication on boot instead of passwordless Sway auto-login.
-      (lib.mkIf cfg.disableAutoLogin {
-        services.greetd.settings = lib.mkForce {
-          default_session = {
-            user = "greeter";
-            command = "${pkgs.tuigreet}/bin/tuigreet --time --debug --cmd '${swayCommand}'";
-          };
-        };
-      })
-
       # Remove root-equivalent groups (`disk`, `docker`) from the desktop user.
       (lib.mkIf cfg.dropPrivilegedUserGroups {
         users.users.${prefs.owner}.extraGroups = lib.mkForce hardenedExtraGroups;
