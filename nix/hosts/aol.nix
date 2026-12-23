@@ -7,6 +7,9 @@
   prefs.nvidia = {
     open = false;
   };
+  prefs.xen = {
+    enable = true;
+  };
   prefs.ssh = {
     enableTpmAgent = true;
   };
