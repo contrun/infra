@@ -116,7 +116,12 @@ let
         let
           allVms = import (getNixConfig "microvms.nix") {
             inherit (inputs) microvm self;
-            inherit system nixpkgs;
+            inherit
+              system
+              nixpkgs
+              prefs
+              nixpkgsConfig
+              ;
           };
         in
         {

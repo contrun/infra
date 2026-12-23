@@ -460,6 +460,7 @@ let
     enableAutoUpgrade = true;
     autoUpgradeChannel = "https://nixos.org/channels/nixos-unstable";
     enableAutoLogin = true;
+    dropPrivilegedGroups = false;
     enableLibInput = true;
     enableFprintd = !self.isMinimalSystem;
     enableBootSSH = true;
@@ -774,7 +775,13 @@ let
           enablePrometheusAgent = false;
           enablePrometheusExporters = false;
           enableCadvisor = false;
-          enableWaydroid = true;
+          enableFirewall = true;
+          enableSamba = false;
+          enableNfs = false;
+          enableVsftpd = false;
+          enableWaydroid = false;
+          enableAutoLogin = false;
+          dropPrivilegedGroups = true;
           enableEternalTerminal = false;
           enableTtyd = false;
           enableWireguard = false;
@@ -782,7 +789,10 @@ let
           enableFallbackAccount = true;
           enableMicrovmHost = true;
           enabledMicroVmGuests = {
-            # graphics = { };
+            netproxy = { };
+            fileshare = { };
+            browser = { };
+            aidev = { };
           };
           enableHomeManagerUnison = true;
           enableHomeManagerRcloneBisync = true;

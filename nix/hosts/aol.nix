@@ -7,11 +7,18 @@
   prefs.nvidia = {
     open = false;
   };
+  prefs.xen = {
+    enable = false;
+  };
+  prefs.microvmIsolation = {
+    enable = true;
+  };
   prefs.ssh = {
     enableTpmAgent = true;
   };
-  prefs.sing-box.enable = true;
-  prefs.clash-verge.enable = true;
+  # Moved into isolated `netproxy` MicroVM (with localhost:7890 forwarded transparently).
+  prefs.sing-box.enable = false;
+  prefs.clash-verge.enable = false;
   prefs.ap = {
     enable = true;
     settings = {

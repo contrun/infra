@@ -1787,16 +1787,18 @@ in
           swayCommand = "systemd-cat -t sway sway";
         in
         {
+          default_session = {
+            user = "greeter";
+            command = "${pkgs.tuigreet}/bin/tuigreet --time --debug --cmd '${swayCommand}'";
+          };
+        }
+        // lib.optionalAttrs prefs.enableAutoLogin {
           initial_session = {
             # Example of debugging sway.
             # user = "fallback";
             # command = "env SWAY_SKIP_SETTING_ENV=1 WLR_RENDERER=vulkan ${swayCommand}";
             user = prefs.owner;
             command = swayCommand;
-          };
-          default_session = {
-            user = "greeter";
-            command = "${pkgs.tuigreet}/bin/tuigreet --time --debug --cmd '${swayCommand}'";
           };
         };
     };
@@ -1898,7 +1900,11 @@ in
     (lib.optionalAttrs (!prefs.isVagrantBox) {
       users =
         let
-          extraGroups = [
+          privilegedGroups = [
+            "disk"
+            "docker"
+          ];
+          baseExtraGroups = [
             "wheel"
             "cups"
             "video"
@@ -1921,6 +1927,11 @@ in
             "postfix"
           ]
           ++ [ config.security.tpm2.tssGroup ];
+          extraGroups =
+            if (prefs.dropPrivilegedGroups or false) then
+              lib.subtractLists privilegedGroups baseExtraGroups
+            else
+              baseExtraGroups;
         in
         {
           "${prefs.owner}" = {
