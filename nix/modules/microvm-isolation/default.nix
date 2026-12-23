@@ -109,6 +109,12 @@ in
       description = "IPv4 /24 prefix for the dedicated microbr0 bridge.";
     };
 
+    sshKeyDir = lib.mkOption {
+      type = lib.types.path;
+      default = "/run/microvm-ssh";
+      description = "Ephemeral tmpfs directory on the host storing the per-boot host-to-MicroVM SSH keypair (only `<sshKeyDir>/pub` is mounted read-only into guests).";
+    };
+
     wgProxy = {
       enable = lib.mkOption {
         type = lib.types.bool;

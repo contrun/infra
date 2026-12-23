@@ -8,11 +8,18 @@
 
 let
   cfg = config.prefs.microvmIsolation;
+  sshKeyDir = cfg.sshKeyDir;
+  sshPrivKey = "${sshKeyDir}/id_ed25519";
 
-  sshOpts = ''-o ForwardAgent=no -o ForwardX11=no -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$HOME/.local/state/microvm-known-hosts" -o ConnectTimeout=5 -o ServerAliveInterval=30'';
+  enabledVmNames = builtins.filter (name: cfg.vms.${name}.enable) (builtins.attrNames cfg.vms);
+
+  sshOpts = ''-o IdentitiesOnly=yes -i "${sshPrivKey}" -o ForwardAgent=no -o ForwardX11=no -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$HOME/.local/state/microvm-known-hosts" -o ConnectTimeout=5 -o ServerAliveInterval=30'';
 
   mkEnsureVmSnippet = vmName: ip: ''
     mkdir -p "$HOME/.local/state"
+    if [ ! -r "${sshPrivKey}" ]; then
+      systemctl start microvm-ssh-keys.service
+    fi
     if ! systemctl is-active --quiet "microvm@${vmName}.service"; then
       echo "Starting microvm@${vmName}..." >&2
       systemctl start "microvm@${vmName}.service"
@@ -145,6 +152,9 @@ let
         local ip="$1"
         shift
         mkdir -p "$HOME/.local/state"
+        if [ ! -r "${sshPrivKey}" ]; then
+          systemctl start microvm-ssh-keys.service
+        fi
         ssh ${sshOpts} "root@$ip" -- "$@"
       }
 
@@ -230,17 +240,86 @@ let
 in
 {
   config = lib.mkIf cfg.enable {
+    # Generate an ephemeral per-boot Ed25519 keypair in tmpfs (/run/microvm-ssh) so
+    # the host can seamlessly log into every MicroVM without relying on personal/TPM keys.
+    # Only `<sshKeyDir>/pub` (public key only) is mounted read-only into guests; the private
+    # key stays strictly on the host with mode 0400 owned by the host user.
+    systemd.services =
+      builtins.listToAttrs (
+        map (name: {
+          name = "microvm-virtiofsd@${name}";
+          value = {
+            wants = [ "microvm-ssh-keys.service" ];
+            after = [ "microvm-ssh-keys.service" ];
+          };
+        }) enabledVmNames
+      )
+      // {
+        microvm-ssh-keys = {
+          description = "Generate ephemeral per-boot SSH keypair for host-to-MicroVM access";
+          wantedBy = [ "multi-user.target" ];
+          before = [
+            "microvms.target"
+          ]
+          ++ map (name: "microvm@${name}.service") enabledVmNames
+          ++ map (name: "microvm-virtiofsd@${name}.service") enabledVmNames;
+          path = [
+            pkgs.coreutils
+            pkgs.openssh
+          ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            UMask = "0077";
+          };
+          script = ''
+            set -euo pipefail
+            KEY_DIR="${sshKeyDir}"
+            PUB_DIR="$KEY_DIR/pub"
+
+            # Enforce strict root ownership and 0755 permissions on pub dir so guest sshd
+            # StrictModes accepts /run/microvm-ssh-pub/authorized_keys even if tmpfiles
+            # pre-created the directory with group-writable permissions.
+            install -d -m 0755 -o root -g root "$KEY_DIR" "$PUB_DIR"
+            chown root:root "$KEY_DIR" "$PUB_DIR"
+            chmod 0755 "$KEY_DIR" "$PUB_DIR"
+
+            if [ ! -s "$KEY_DIR/id_ed25519" ]; then
+              rm -f "$KEY_DIR/id_ed25519" "$KEY_DIR/id_ed25519.pub"
+              ssh-keygen -q -t ed25519 -N "" -C "microvm-host-ephemeral" -f "$KEY_DIR/id_ed25519"
+            fi
+
+            chown "${prefs.owner}:${prefs.ownerGroup}" "$KEY_DIR/id_ed25519"
+            chmod 0400 "$KEY_DIR/id_ed25519"
+
+            install -m 0444 -o root -g root "$KEY_DIR/id_ed25519.pub" "$PUB_DIR/authorized_keys"
+          '';
+        };
+      };
+
+    # Configure host SSH client so direct `ssh dev@aidev.vm`, `ssh user@browser.vm`,
+    # or VS Code Remote-SSH automatically uses the ephemeral key with ForwardAgent disabled.
+    environment.etc."ssh/ssh_config.d/90-microvm-isolation.conf".text = ''
+      Host netproxy.vm fileshare.vm browser.vm aidev.vm ${cfg.vms.netproxy.ip} ${cfg.vms.fileshare.ip} ${cfg.vms.browser.ip} ${cfg.vms.aidev.ip}
+        IdentityFile ${sshPrivKey}
+        IdentitiesOnly yes
+        ForwardAgent no
+        ForwardX11 no
+        StrictHostKeyChecking accept-new
+        UserKnownHostsFile ~/.local/state/microvm-known-hosts
+    '';
+
     # Dedicated host-side directories shared into specific MicroVMs (least privilege).
     systemd.tmpfiles.rules =
       lib.optional cfg.vms.browser.enable "d ${prefs.home}/Downloads/browser-vm 0750 ${prefs.owner} ${prefs.ownerGroup} -"
       ++ lib.optional cfg.vms.aidev.enable "d ${prefs.home}/Workspace/sandbox 0750 ${prefs.owner} ${prefs.ownerGroup} -"
       ++ lib.optional cfg.vms.fileshare.enable "d /var/lib/microvms/fileshare/shared 0770 ${prefs.owner} ${prefs.ownerGroup} -";
 
-    # Allow members of @wheel to start/stop/restart MicroVMs and wg-proxy-host without interactive sudo prompts.
+    # Allow members of @wheel to start/stop/restart MicroVMs, keygen, and wg-proxy-host without interactive sudo prompts.
     security.polkit.extraConfig = ''
       polkit.addRule(function(action, subject) {
         if (action.id == "org.freedesktop.systemd1.manage-units" &&
-            (/^(microvm@[a-z0-9_-]+|wg-proxy-host)\.service$/.test(action.lookup("unit"))) &&
+            (/^(microvm@[a-z0-9_-]+|microvm-ssh-keys|wg-proxy-host)\.service$/.test(action.lookup("unit"))) &&
             subject.isInGroup("wheel")) {
           return polkit.Result.YES;
         }

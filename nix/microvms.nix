@@ -26,6 +26,7 @@ let
   wgSubnet = wgCfg.subnetPrefix or "10.178.0";
   wgPort = wgCfg.port or 51820;
   wgKeyDir = wgCfg.keyDir or "/var/lib/microvms-wg";
+  sshKeyDir = isolationCfg.sshKeyDir or "/run/microvm-ssh";
 
   vmOpt =
     name: field: default:
@@ -160,6 +161,13 @@ let
             mountPoint = "/nix/.ro-store";
             readOnly = true;
           }
+          {
+            proto = "virtiofs";
+            tag = "ssh-pub";
+            source = "${sshKeyDir}/pub";
+            mountPoint = "/run/microvm-ssh-pub";
+            readOnly = true;
+          }
         ]
         ++ extraShares;
 
@@ -189,8 +197,10 @@ let
       networking.firewall.enable = true;
 
       # Lock down guest SSH: key-only, no root password, no agent forwarding.
+      # Trust the host's ephemeral per-boot public key mounted read-only at /run/microvm-ssh-pub.
       services.openssh = {
         enable = true;
+        authorizedKeysFiles = [ "/run/microvm-ssh-pub/authorized_keys" ];
         settings = {
           PasswordAuthentication = false;
           KbdInteractiveAuthentication = false;
