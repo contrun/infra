@@ -195,8 +195,8 @@ in
       browser = mkVmOption {
         description = "browser (untrusted web browsing via waypipe)";
         defaultAutostart = false;
-        defaultVcpu = 4;
-        defaultMem = 4096;
+        defaultVcpu = 6;
+        defaultMem = 6144;
         defaultHostOctet = 20;
         defaultUseProxy = true;
       };

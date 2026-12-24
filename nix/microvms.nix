@@ -535,11 +535,11 @@ in
         ip = vmOpt "browser" "ip" "${subnet}.20";
         mac = "02:00:00:17:70:20";
         cid = 20;
-        vcpu = vmOpt "browser" "vcpu" 4;
-        mem = vmOpt "browser" "mem" 4096;
+        vcpu = vmOpt "browser" "vcpu" 6;
+        mem = vmOpt "browser" "mem" 6144;
         hypervisor = "qemu";
         enableGpu = true;
-        gpuHostmem = "1G";
+        gpuHostmem = "2G";
         extraShares = [
           {
             proto = "virtiofs";

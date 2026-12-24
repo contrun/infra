@@ -46,7 +46,21 @@ let
       if [ "$#" -eq 0 ]; then
         set -- firefox-devedition
       fi
-      exec waypipe --compress lz4 --title-prefix "[browser] " ssh ${sshOpts} user@${cfg.vms.browser.ip} -- "$@"
+      # Use direct AF_VSOCK with --compress none instead of `waypipe -c lz4 ssh`:
+      # eliminates OpenSSH encryption, TCP/TAP framing, and pointless LZ4 CPU burn
+      # on incompressible video frames (~2x higher FPS, drastically lower fan/CPU load).
+      # --secctx attaches a Wayland security-context-v1 sandbox (supported by Sway 1.12+).
+      port=$(shuf -i 20000-60000 -n 1)
+      waypipe --vsock -s "$port" --compress none --secctx microvm-browser --title-prefix "[browser] " client &
+      wp_pid=$!
+      cleanup() {
+        kill "$wp_pid" 2>/dev/null || true
+        wait "$wp_pid" 2>/dev/null || true
+      }
+      trap cleanup EXIT INT TERM
+      sleep 0.2
+      remote_cmd=$(printf '%q ' "$@")
+      ssh ${sshOpts} user@${cfg.vms.browser.ip} "exec waypipe --vsock -s 2:$port --compress none server -- $remote_cmd"
     '';
   };
 
@@ -83,7 +97,17 @@ let
         exit 1
       fi
       ${mkEnsureVmSnippet "aidev" cfg.vms.aidev.ip}
-      exec waypipe --compress lz4 --title-prefix "[aidev] " ssh ${sshOpts} dev@${cfg.vms.aidev.ip} -- "$@"
+      port=$(shuf -i 20000-60000 -n 1)
+      waypipe --vsock -s "$port" --compress none --secctx microvm-aidev --title-prefix "[aidev] " client &
+      wp_pid=$!
+      cleanup() {
+        kill "$wp_pid" 2>/dev/null || true
+        wait "$wp_pid" 2>/dev/null || true
+      }
+      trap cleanup EXIT INT TERM
+      sleep 0.2
+      remote_cmd=$(printf '%q ' "$@")
+      ssh ${sshOpts} dev@${cfg.vms.aidev.ip} "exec waypipe --vsock -s 2:$port --compress none server -- $remote_cmd"
     '';
   };
 
