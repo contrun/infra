@@ -64,6 +64,25 @@ let
     '';
   };
 
+  # Desktop entry derived from firefox-devedition's .desktop file so launchers
+  # (rofi, desktop menus, xdg-open) can launch vm-browser directly.
+  vmBrowserDesktop =
+    pkgs.runCommand "vm-browser-desktop"
+      {
+        nativeBuildInputs = [ pkgs.desktop-file-utils ];
+      }
+      ''
+        install -d "$out/share/applications"
+        sed \
+          -e 's|^Name=Firefox Developer Edition$|Name=VM Browser (Firefox Developer Edition)|' \
+          -e 's|^Exec=firefox-devedition|Exec=${lib.getExe vmBrowser} firefox-devedition|' \
+          -e 's|^\(Actions\|Categories\|MimeType\)=\(.*[^;]\)$|\1=\2;|' \
+          -e '/^StartupWMClass=/a Keywords=vm-browser;microvm;browser;firefox;isolated;sandbox;' \
+          "${pkgs.firefox-devedition}/share/applications/firefox-devedition.desktop" \
+          > "$out/share/applications/vm-browser.desktop"
+        desktop-file-validate "$out/share/applications/vm-browser.desktop"
+      '';
+
   vmAidev = pkgs.writeShellApplication {
     name = "vm-aidev";
     runtimeInputs = with pkgs; [
@@ -358,7 +377,10 @@ in
         vmStatus
       ]
       ++ lib.optional (cfg.wgProxy.enable && cfg.vms.netproxy.enable) vmProxy
-      ++ lib.optional cfg.vms.browser.enable vmBrowser
+      ++ lib.optionals cfg.vms.browser.enable [
+        vmBrowser
+        vmBrowserDesktop
+      ]
       ++ lib.optionals cfg.vms.aidev.enable [
         vmAidev
         vmAidevGui
