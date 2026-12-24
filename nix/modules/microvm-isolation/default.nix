@@ -216,6 +216,32 @@ in
     # or this NixOS module is enabled (so non-microvm hosts remain unaffected).
     microvm.host.enable = lib.mkDefault ((prefs.enableMicrovmHost or false) || cfg.enable);
 
+    # Allow the host `microvm` user (running QEMU egl-headless / virglrenderer / Venus)
+    # to access host DRM render nodes (/dev/dri/renderD128).
+    users.users.microvm.extraGroups = lib.mkIf cfg.enable [
+      "render"
+      "video"
+    ];
+
+    # Give GPU-enabled MicroVM host services a writable shader cache directory
+    # (instead of the `microvm` system user's read-only /var/empty home).
+    systemd.services = lib.mkIf cfg.enable (
+      builtins.listToAttrs (
+        map (name: {
+          name = "microvm@${name}";
+          value = {
+            serviceConfig = {
+              CacheDirectory = "microvm-${name}";
+              Environment = [
+                "XDG_CACHE_HOME=/var/cache/microvm-${name}"
+                "MESA_SHADER_CACHE_DIR=/var/cache/microvm-${name}/mesa"
+              ];
+            };
+          };
+        }) (builtins.filter (name: cfg.vms.${name}.enable) [ "browser" "aidev" ])
+      )
+    );
+
     microvm.vms = lib.mkIf cfg.enable enabledIsolatedVms;
   };
 }

@@ -43,8 +43,10 @@ let
     ];
     text = ''
       ${mkEnsureVmSnippet "browser" cfg.vms.browser.ip}
-      cmd="''${*:-firefox-devedition}"
-      exec waypipe --compress lz4 ssh ${sshOpts} user@${cfg.vms.browser.ip} -- "$cmd"
+      if [ "$#" -eq 0 ]; then
+        set -- firefox-devedition
+      fi
+      exec waypipe --compress lz4 --title-prefix "[browser] " ssh ${sshOpts} user@${cfg.vms.browser.ip} -- "$@"
     '';
   };
 
@@ -81,7 +83,7 @@ let
         exit 1
       fi
       ${mkEnsureVmSnippet "aidev" cfg.vms.aidev.ip}
-      exec waypipe --compress lz4 ssh ${sshOpts} dev@${cfg.vms.aidev.ip} -- "$@"
+      exec waypipe --compress lz4 --title-prefix "[aidev] " ssh ${sshOpts} dev@${cfg.vms.aidev.ip} -- "$@"
     '';
   };
 

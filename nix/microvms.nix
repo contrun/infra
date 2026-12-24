@@ -127,6 +127,9 @@ let
       cid,
       vcpu,
       mem,
+      hypervisor ? "cloud-hypervisor",
+      enableGpu ? false,
+      gpuHostmem ? "1G",
       tapId ? "vm-${name}",
       extraShares ? [ ],
       extraVolumes ? [ ],
@@ -137,8 +140,7 @@ let
       time.timeZone = "Asia/Shanghai";
 
       microvm = {
-        hypervisor = "cloud-hypervisor";
-        inherit vcpu mem;
+        inherit hypervisor vcpu mem;
         # Free-page reporting returns unused RAM to the host automatically.
         balloon = true;
         deflateOnOOM = true;
@@ -150,6 +152,7 @@ let
             type = "tap";
             id = tapId;
             inherit mac;
+            tap.vhost = hypervisor == "qemu";
           }
         ];
 
@@ -172,6 +175,17 @@ let
         ++ extraShares;
 
         volumes = extraVolumes;
+      }
+      // lib.optionalAttrs enableGpu {
+        # Real hardware-accelerated GPU inside headless systemd-managed MicroVMs:
+        # QEMU q35 + egl-headless + virtio-gpu-gl (virgl OpenGL + Venus Vulkan + DMABUF blobs).
+        qemu.machine = "q35";
+        graphics = {
+          enable = true;
+          backend = "headless";
+          vulkan = "venus";
+          hostmem = gpuHostmem;
+        };
       };
 
       # Predictable static IP on the isolated microbr0 subnet.
@@ -496,6 +510,9 @@ in
         cid = 20;
         vcpu = vmOpt "browser" "vcpu" 4;
         mem = vmOpt "browser" "mem" 4096;
+        hypervisor = "qemu";
+        enableGpu = true;
+        gpuHostmem = "1G";
         extraShares = [
           {
             proto = "virtiofs";
@@ -524,15 +541,40 @@ in
           isNormalUser = true;
           uid = ownerUid;
           group = "users";
+          extraGroups = [
+            "video"
+            "render"
+          ];
           home = "/home/user";
           createHome = true;
           openssh.authorizedKeys.keys = sshKeys;
         };
 
+        # Ensure the mounted ext4 home volume root is owned by `user:users` (mkfs.ext4 defaults to root:root 0755).
+        systemd.tmpfiles.rules = [
+          "z /home/user 0750 user users -"
+          "d /home/user/.cache 0750 user users -"
+          "d /home/user/.config 0750 user users -"
+        ];
+
+        # Hardware-accelerated OpenGL (Zink on Venus) + Vulkan (Venus) + DMABUF for waypipe & browsers.
+        hardware.graphics.enable = true;
+        programs.dconf.enable = true;
+
         fonts = {
           enableDefaultPackages = true;
           fontconfig.enable = true;
           packages = cjkFonts;
+        };
+
+        # Set in environment.variables so non-interactive SSH commands (including `waypipe server`)
+        # inherit them immediately:
+        # - VK_DRIVER_FILES pins Vulkan strictly to Virtio-GPU Venus (eliminates radv/vdrm probe errors).
+        # - MESA_LOADER_DRIVER_OVERRIDE=zink runs OpenGL/EGL on Venus Vulkan so all DMABUFs are native
+        #   Venus blob resources compatible with waypipe's Vulkan importer (avoids virgl/venus res_id mismatch).
+        environment.variables = {
+          VK_DRIVER_FILES = "/run/opengl-driver/share/vulkan/icd.d/virtio_icd.x86_64.json";
+          MESA_LOADER_DRIVER_OVERRIDE = "zink";
         };
 
         environment.sessionVariables = {
@@ -547,6 +589,7 @@ in
           waypipe
           wl-clipboard
           xdg-utils
+          vulkan-tools
           firefox-devedition
           chromium
           zathura
@@ -575,6 +618,9 @@ in
         cid = 30;
         vcpu = vmOpt "aidev" "vcpu" 6;
         mem = vmOpt "aidev" "mem" 8192;
+        hypervisor = "qemu";
+        enableGpu = true;
+        gpuHostmem = "1G";
         extraShares = [
           {
             proto = "virtiofs";
@@ -618,7 +664,11 @@ in
           home = "/home/dev";
           createHome = true;
           shell = pkgs.zsh;
-          extraGroups = [ "wheel" ];
+          extraGroups = [
+            "wheel"
+            "video"
+            "render"
+          ];
           openssh.authorizedKeys.keys = sshKeys;
         };
 
@@ -636,10 +686,26 @@ in
           dockerCompat = true;
         };
 
+        # Ensure the mounted ext4 home volume root is owned by `dev:users` (mkfs.ext4 defaults to root:root 0755).
+        systemd.tmpfiles.rules = [
+          "z /home/dev 0750 dev users -"
+          "d /home/dev/.cache 0750 dev users -"
+          "d /home/dev/.config 0750 dev users -"
+        ];
+
+        # Hardware-accelerated OpenGL (Zink on Venus) + Vulkan (Venus) + DMABUF for GUI editors via vm-aidev-gui.
+        hardware.graphics.enable = true;
+        programs.dconf.enable = true;
+
         fonts = {
           enableDefaultPackages = true;
           fontconfig.enable = true;
           packages = cjkFonts;
+        };
+
+        environment.variables = {
+          VK_DRIVER_FILES = "/run/opengl-driver/share/vulkan/icd.d/virtio_icd.x86_64.json";
+          MESA_LOADER_DRIVER_OVERRIDE = "zink";
         };
 
         environment.sessionVariables = {
@@ -673,6 +739,7 @@ in
           waypipe
           wl-clipboard
           xdg-utils
+          vulkan-tools
           podman-compose
         ];
 
