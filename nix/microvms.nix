@@ -292,18 +292,30 @@ in
 
         networking.nftables.enable = true;
 
-        # Expose WireGuard (51820/udp), mixed HTTP/SOCKS5 proxy (7890), and SSH (22).
+        # Expose WireGuard (51820/udp) and mixed HTTP/SOCKS5 proxy (7890); restrict SSH (22)
+        # strictly to the host gateway so compromised client MicroVMs cannot reach netproxy's sshd.
+        services.openssh.openFirewall = false;
+
         networking.firewall = {
           checkReversePath = "loose";
           filterForward = true;
           allowedTCPPorts = [
-            22
             7890
           ];
           allowedUDPPorts = [
             7890
           ]
           ++ lib.optional wgEnabled wgPort;
+
+          # Critical for sing-box `auto_redirect: true`:
+          # sing-box redirects forwarded TCP/UDP flows from `wg-proxy` in prerouting (`redirect to :<ephemeral>`),
+          # which delivers packets to the local `input` hook with `ct status dnat` (NOT `forward`).
+          # Without accepting `ct status dnat` here, nixos-fw drops all redirected TCP traffic from client VMs.
+          extraInputRules = ''
+            ip saddr ${gateway} tcp dport 22 accept comment "Allow host SSH to netproxy"
+            iifname "wg-proxy" ct status dnat accept comment "Allow sing-box auto_redirect from WireGuard peers"
+            iifname "singtun*" accept comment "Allow sing-box TUN stack local delivery"
+          '';
 
           # Strict peer-to-peer and RFC1918/Tailscale isolation inside the WireGuard tunnel:
           # - Client VMs on wg-proxy CANNOT talk to each other.
@@ -315,6 +327,21 @@ in
             iifname "wg-proxy" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop comment "Block tunnel peers from private/LAN/Tailscale"
             iifname "wg-proxy" accept comment "Allow tunnel peers to public internet or singtun"
             iifname "singtun*" oifname "wg-proxy" accept comment "Allow sing-box TUN replies to tunnel peers"
+          '';
+        };
+
+        # Enforce tunnel peer isolation BEFORE sing-box's prerouting auto_redirect hooks
+        # (dstnat - 1 / dstnat + 2), so compromised client VMs cannot bypass forward-chain drops
+        # via sing-box redirect. Leaves 198.18.0.0/15 (sing-box fakeip) untouched.
+        networking.nftables.tables.wg-isolation = {
+          family = "inet";
+          content = ''
+            chain prerouting {
+              type filter hook prerouting priority mangle - 10; policy accept;
+              iifname "wg-proxy" ip daddr ${netproxyWgIp} icmp type echo-request accept comment "Allow ping to wg-proxy gateway"
+              iifname "wg-proxy" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop comment "Block tunnel peers from private/LAN/Tailscale/netproxy before sing-box"
+              iifname "wg-proxy" ip6 daddr { fd00::/8, fe80::/10 } drop comment "Block tunnel peers from private IPv6 before sing-box"
+            }
           '';
         };
 
