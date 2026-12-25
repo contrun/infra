@@ -2,12 +2,12 @@
   config,
   lib,
   pkgs,
-  prefs,
   ...
 }:
 
 let
   cfg = config.prefs.microvmIsolation;
+  legacy = config.prefs.legacy;
   vmCfg = cfg.vms.aidev;
   vmLib = cfg.lib;
   guestPkgs = vmLib.guestPkgs;
@@ -193,7 +193,7 @@ in
       };
 
       systemd.tmpfiles.rules = [
-        "d ${prefs.home}/Workspace/sandbox 0750 ${prefs.owner} ${prefs.ownerGroup} -"
+        "d ${legacy.home}/Workspace/sandbox 0750 ${legacy.owner} ${legacy.ownerGroup} -"
       ];
 
       environment.systemPackages = [

@@ -2,12 +2,12 @@
   config,
   lib,
   pkgs,
-  prefs,
   ...
 }:
 
 let
   cfg = config.prefs.microvmIsolation;
+  legacy = config.prefs.legacy;
   sshKeyDir = cfg.sshKeyDir;
   sshPrivKey = "${sshKeyDir}/id_ed25519";
 
@@ -542,7 +542,7 @@ in
               ssh-keygen -q -t ed25519 -N "" -C "microvm-host-ephemeral" -f "$KEY_DIR/id_ed25519"
             fi
 
-            chown "${prefs.owner}:${prefs.ownerGroup}" "$KEY_DIR/id_ed25519"
+            chown "${legacy.owner}:${legacy.ownerGroup}" "$KEY_DIR/id_ed25519"
             chmod 0400 "$KEY_DIR/id_ed25519"
 
             install -m 0444 -o root -g root "$KEY_DIR/id_ed25519.pub" "$PUB_DIR/authorized_keys"

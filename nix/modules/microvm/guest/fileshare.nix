@@ -1,12 +1,12 @@
 {
   config,
   lib,
-  prefs,
   ...
 }:
 
 let
   cfg = config.prefs.microvmIsolation;
+  legacy = config.prefs.legacy;
   vmCfg = cfg.vms.fileshare;
   vmLib = cfg.lib;
 in
@@ -128,7 +128,7 @@ in
       ];
 
       systemd.tmpfiles.rules = [
-        "d /var/lib/microvms/fileshare/shared 0770 ${prefs.owner} ${prefs.ownerGroup} -"
+        "d /var/lib/microvms/fileshare/shared 0770 ${legacy.owner} ${legacy.ownerGroup} -"
       ];
 
       environment.systemPackages = [ (vmLib.vmCtl "fileshare") ];

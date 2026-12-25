@@ -3,12 +3,12 @@
   inputs,
   lib,
   pkgs,
-  prefs,
   ...
 }:
 
 let
   cfg = config.prefs.microvmIsolation;
+  legacy = config.prefs.legacy;
   subnet = cfg.subnetPrefix;
   gateway = "${subnet}.1";
   wgSubnet = cfg.wgProxy.subnetPrefix;
@@ -27,9 +27,9 @@ let
     overlays = [ inputs.microvm.overlay ];
   };
 
-  ownerUid = prefs.ownerUid;
-  ownerHome = prefs.home;
-  sshKeys = prefs.privilegedKeys ++ prefs.authorizedKeys;
+  ownerUid = legacy.ownerUid;
+  ownerHome = legacy.home;
+  sshKeys = legacy.privilegedKeys ++ legacy.authorizedKeys;
   dnsServers = [
     "1.1.1.1"
     "9.9.9.9"

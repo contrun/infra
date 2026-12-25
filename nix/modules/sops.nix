@@ -1,11 +1,12 @@
 {
+  config,
   inputs,
   lib,
-  prefs,
   ...
 }:
 let
-  sopsSecretsFile = prefs.getNixConfig "/sops/secrets.yaml";
+  legacy = config.prefs.legacy;
+  sopsSecretsFile = ../sops/secrets.yaml;
   enableSops = builtins.pathExists sopsSecretsFile;
 in
 {
@@ -21,13 +22,13 @@ in
       secrets = {
         "id_ed25519.pub" = {
           mode = "0400";
-          owner = prefs.owner;
-          group = prefs.ownerGroup;
+          owner = legacy.owner;
+          group = legacy.ownerGroup;
         };
         id_ed25519 = {
           mode = "0400";
-          owner = prefs.owner;
-          group = prefs.ownerGroup;
+          owner = legacy.owner;
+          group = legacy.ownerGroup;
         };
       }
       //
@@ -42,19 +43,19 @@ in
           { }
           [
             {
-              enable = prefs.enableWireguard;
+              enable = legacy.enableWireguard;
               config = {
                 wireguard-post-up = {
                   mode = "0550";
                 };
-                "wireguard-private-key-${builtins.toString prefs.wireguardHostIndex}" = {
+                "wireguard-private-key-${builtins.toString legacy.wireguardHostIndex}" = {
                   mode = "0400";
                   path = "/run/wireguard-private-key";
                 };
               };
             }
             {
-              enable = prefs.enablePrometheus;
+              enable = legacy.enablePrometheus;
               config = {
                 prometheus-env = {
                   mode = "0400";

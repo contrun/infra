@@ -2,12 +2,12 @@
   config,
   lib,
   pkgs,
-  prefs,
   ...
 }:
 
 let
   cfg = config.prefs.microvmIsolation;
+  legacy = config.prefs.legacy;
   vmCfg = cfg.vms.browser;
   vmLib = cfg.lib;
   guestPkgs = vmLib.guestPkgs;
@@ -169,7 +169,7 @@ in
       };
 
       systemd.tmpfiles.rules = [
-        "d ${prefs.home}/Downloads/browser-vm 0750 ${prefs.owner} ${prefs.ownerGroup} -"
+        "d ${legacy.home}/Downloads/browser-vm 0750 ${legacy.owner} ${legacy.ownerGroup} -"
       ];
 
       environment.systemPackages = [ vmBrowser ] ++ browserVmApps;

@@ -1,12 +1,12 @@
 {
+  config,
   inputs,
   lib,
-  prefs,
   ...
 }:
 {
   system.configurationRevision = lib.mkIf (inputs.self ? rev) inputs.self.rev;
-  system.stateVersion = prefs.systemStateVersion;
+  system.stateVersion = config.prefs.legacy.systemStateVersion;
   system.nixos.label =
     lib.mkIf (inputs.self.sourceInfo ? lastModifiedDate && inputs.self.sourceInfo ? shortRev)
       "flake.${

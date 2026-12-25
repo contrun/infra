@@ -2,12 +2,12 @@
   config,
   lib,
   pkgs,
-  prefs,
   ...
 }:
 
 let
   cfg = config.prefs.microvmIsolation;
+  legacy = config.prefs.legacy;
 
   # Preserve functional user groups from common.nix while stripping root-equivalent
   # `disk` (raw block device R/W) and `docker` groups.
@@ -53,7 +53,7 @@ in
 
       # Remove root-equivalent groups (`disk`, `docker`) from the desktop user.
       (lib.mkIf cfg.dropPrivilegedUserGroups {
-        users.users.${prefs.owner}.extraGroups = lib.mkForce hardenedExtraGroups;
+        users.users.${legacy.owner}.extraGroups = lib.mkForce hardenedExtraGroups;
       })
 
       # Host firewall, SSH lockdown, and kernel sysctl hardening.

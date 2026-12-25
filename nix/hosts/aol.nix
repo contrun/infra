@@ -3,6 +3,19 @@
 }:
 {
   hardware.wireless.regulatoryDomain = "CN";
+  prefs.legacy = {
+    isLaptop = true;
+    isMinimalSystem = false;
+    hostId = "85d4bfd4";
+    systemStateVersion = "22.05";
+    enablePrometheus = false;
+    enablePrometheusAgent = false;
+    enablePrometheusExporters = false;
+    enableWaydroid = true;
+    enableWireguard = false;
+    enableContainerWired = false;
+    enableFallbackAccount = true;
+  };
   prefs.machine.type = "laptop";
   prefs.nvidia = {
     open = false;
