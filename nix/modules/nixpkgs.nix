@@ -1,11 +1,13 @@
 {
   inputs,
-  nixpkgsConfig,
+  lib,
+  system,
   ...
 }:
 {
   nixpkgs = {
+    hostPlatform = lib.mkDefault system;
     overlays = inputs.self.overlayList;
-    config = nixpkgsConfig;
+    config = import ../nixpkgs-config.nix;
   };
 }

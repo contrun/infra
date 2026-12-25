@@ -15,6 +15,8 @@
   };
   prefs.emacs.enable = true;
   home.packages = with pkgs; [ mediamtx ];
+  home.username = "e";
+  home.homeDirectory = "/home/e";
   programs.obs-studio = {
     enable = true;
     plugins = with pkgs.obs-studio-plugins; [

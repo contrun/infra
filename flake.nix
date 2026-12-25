@@ -55,9 +55,34 @@
 
       fixedSystems = (import (getNixConfig "fixed-systems.nix")).systems;
 
+      readModulesDir =
+        path:
+        let
+          entries = builtins.readDir path;
+          files = builtins.concatLists (
+            builtins.map (
+              name:
+              let
+                fullPath = path + "/${name}";
+                type = entries.${name};
+              in
+              if type == "directory" then
+                readModulesDir fullPath
+              else if type == "regular" && (builtins.match ".*\\.nix$" name != null) then
+                [ fullPath ]
+              else
+                [ ]
+            ) (builtins.attrNames entries)
+          );
+        in
+        files;
+
+      getExistingPaths = paths: builtins.filter builtins.pathExists paths;
+
       hostSystems = fixedSystems // {
-        shl = "aarch64-linux";
+        aol = "x86_64-linux";
         gcv = "x86_64-darwin";
+        shl = "aarch64-linux";
       };
 
       getHostSystem = hostname: hostSystems.${hostname} or "x86_64-linux";
@@ -77,14 +102,18 @@
         let
           system = getHostSystem hostname;
         in
-        import (getNixConfig "generate-nixos-configuration.nix") {
-          inherit
-            self
-            hostname
-            system
-            inputs
-            nixpkgsConfig
-            ;
+        {
+          "${hostname}" = nixpkgs.lib.nixosSystem {
+            specialArgs = {
+              inherit inputs hostname system;
+            };
+            modules =
+              (readModulesDir ./nix/modules)
+              ++ (getExistingPaths [
+                (./nix/hosts + "/${hostname}.nix")
+                (./nix/hardware + "/${hostname}.nix")
+              ]);
+          };
         };
 
       generateHomeConfigurations =
@@ -94,61 +123,21 @@
           matchResult = builtins.match "([^@]+)@([^@]+)" name;
           username = if (matchResult == null) then "e" else (builtins.elemAt matchResult 0);
           hostname = if (matchResult == null) then name else (builtins.elemAt matchResult 1);
-          home = "/home/${username}";
           configName = if (matchResult == null) then "${username}@${hostname}" else name;
           system = getHostSystem hostname;
           pkgs = getNixpkgs system;
-          moduleArgs = {
-            inherit inputs hostname system;
-          };
-          readModulesDir =
-            path:
-            let
-              entries = builtins.readDir path;
-              files = builtins.concatLists (
-                builtins.map (
-                  name:
-                  let
-                    fullPath = path + "/${name}";
-                    type = entries.${name};
-                  in
-                  if type == "directory" then
-                    readModulesDir fullPath
-                  else if type == "regular" && (builtins.match ".*\\.nix$" name != null) then
-                    [ fullPath ]
-                  else
-                    [ ]
-                ) (builtins.attrNames entries)
-              );
-            in
-            files;
         in
         {
-          "${configName}" = inputs.home-manager.lib.homeManagerConfiguration {
+          "${configName}" = home-manager.lib.homeManagerConfiguration {
             inherit pkgs;
-            modules = [
-              (
-                { ... }:
-                {
-                  config = {
-                    _module.args = moduleArgs;
-                  };
-                }
-              )
-              {
-                home = {
-                  inherit username;
-                  homeDirectory = home;
-                };
-              }
-            ]
-            ++ (readModulesDir ./nix/home-manager)
-            ++ (
-              let
-                path = ./nix/hosts/home + "/${configName}.nix";
-              in
-              if (builtins.pathExists path) then [ path ] else [ ]
-            );
+            extraSpecialArgs = {
+              inherit inputs hostname system;
+            };
+            modules =
+              (readModulesDir ./nix/home-manager)
+              ++ (getExistingPaths [
+                (./nix/hosts/home + "/${configName}.nix")
+              ]);
           };
         };
 
