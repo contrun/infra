@@ -9,29 +9,31 @@ let
   cfg = config.prefs.microvmIsolation;
   subnet = cfg.subnetPrefix;
   wg = cfg.wgProxy;
-  wgEnabled = wg.enable && cfg.vms.netproxy.enable;
 
-  # All non-netproxy VMs that participate in wg-proxy as WireGuard peers.
-  wgClientVmNames = builtins.filter (
-    name: name != "netproxy" && cfg.vms.${name}.enable
-  ) (builtins.attrNames cfg.vms);
+  enabledVms = builtins.filter (vm: vm.enable) (builtins.attrValues cfg.vms);
+  nonIsolatedTaps = map (vm: "vm-${vm.name}") (builtins.filter (vm: !vm.isolated) enabledVms);
+  isolatedTaps = map (vm: "vm-${vm.name}") (builtins.filter (vm: vm.isolated) enabledVms);
 
-  wgAllVmNames = lib.optional cfg.vms.netproxy.enable "netproxy" ++ wgClientVmNames;
+  wgServerVms = builtins.filter (vm: vm.wgRole == "server") enabledVms;
+  wgServerVm = if wgServerVms == [ ] then null else builtins.head wgServerVms;
+  wgEnabled = wg.enable && wgServerVm != null;
+
+  wgClientVms = builtins.filter (vm: vm.wgRole == "client") enabledVms;
+  wgAllVmNames = lib.optional (wgServerVm != null) wgServerVm.name ++ map (vm: vm.name) wgClientVms;
 
   # Per-VM killswitch rules: block direct host-forwarded egress for any VM with proxyOnly = true
-  # (L2 traffic to netproxy on microbr0 is unaffected, so WireGuard to netproxy still works).
+  # (L2 traffic to the non-isolated gateway VM on microbr0 is unaffected, so WireGuard still works).
   killswitchRules = lib.concatStringsSep "\n" (
     map (
-      name:
-      ''iifname "microbr0" ip saddr ${cfg.vms.${name}.ip} drop comment "Killswitch: ${name} must egress via netproxy WireGuard"''
-    ) (builtins.filter (name: cfg.vms.${name}.proxyOnly) wgClientVmNames)
+      vm:
+      ''iifname "microbr0" ip saddr ${vm.ip} drop comment "Killswitch: ${vm.name} must egress via WireGuard gateway"''
+    ) (builtins.filter (vm: vm.proxyOnly) enabledVms)
   );
 
   wgPeerSpecs =
-    map (name: {
-      inherit name;
-      wgIp = cfg.vms.${name}.wgIp;
-    }) wgClientVmNames
+    map (vm: {
+      inherit (vm) name wgIp;
+    }) wgClientVms
     ++ [
       {
         name = "host";
@@ -43,12 +45,10 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       {
-        # Dedicated bridge + L2-isolated TAP ports for MicroVMs.
-        # Untrusted VMs (fileshare, browser, aidev) set Isolated=true on the Linux bridge,
-        # preventing direct L2/ARP/IP communication between them.
-        # vm-netproxy is non-isolated so client VMs can reach its WireGuard port (51820)
-        # and optional mixed proxy port (7890), while netproxy's guest firewall strictly
-        # enforces peer isolation inside the tunnel as well.
+        # Dedicated bridge + L2-isolated TAP ports for MicroVMs, driven dynamically from `cfg.vms`.
+        # VMs with `isolated = true` cannot communicate directly at L2/ARP/IP on microbr0.
+        # Non-isolated gateway VMs (`isolated = false`, e.g. netproxy) remain reachable by client VMs
+        # for WireGuard (51820/udp), while enforcing peer isolation inside the tunnel.
         systemd.network = {
           netdevs."30-microbr0" = {
             netdevConfig = {
@@ -67,43 +67,27 @@ in
             linkConfig.RequiredForOnline = "no";
           };
 
-          networks."31-vm-netproxy" = {
-            matchConfig.Name = "vm-netproxy";
+          networks."31-vm-non-isolated" = lib.mkIf (nonIsolatedTaps != [ ]) {
+            matchConfig.Name = nonIsolatedTaps;
             networkConfig.Bridge = "microbr0";
             bridgeConfig.Isolated = false;
             linkConfig.RequiredForOnline = "no";
           };
 
-          networks."32-vm-isolated" = {
-            matchConfig.Name = [
-              "vm-fileshare"
-              "vm-browser"
-              "vm-aidev"
-            ];
+          networks."32-vm-isolated" = lib.mkIf (isolatedTaps != [ ]) {
+            matchConfig.Name = isolatedTaps;
             networkConfig.Bridge = "microbr0";
             bridgeConfig.Isolated = true;
             linkConfig.RequiredForOnline = "no";
           };
         };
 
-        networking.extraHosts = ''
-          ${cfg.vms.fileshare.ip} fileshare.vm
-          ${cfg.vms.netproxy.ip} netproxy.vm
-          ${cfg.vms.browser.ip} browser.vm
-          ${cfg.vms.aidev.ip} aidev.vm
-        '';
+        networking.extraHosts = lib.concatMapStringsSep "\n" (vm: "${vm.ip} ${vm.name}.vm") enabledVms;
 
         # NAT outbound traffic from microbr0 over whichever uplink (wlan0/eno2) is active.
         networking.nat = {
           enable = true;
           internalInterfaces = [ "microbr0" ];
-          forwardPorts = lib.optionals (cfg.exposeFileshareToLan && cfg.vms.fileshare.enable) [
-            {
-              sourcePort = 445;
-              proto = "tcp";
-              destination = "${cfg.vms.fileshare.ip}:445";
-            }
-          ];
         };
 
         # Forward-allow rules (nftables inet nixos-fw):
@@ -122,7 +106,7 @@ in
 
       # Host-side automatic per-MicroVM WireGuard key provisioning (strictly outside /nix/store).
       # Each MicroVM only receives a read-only virtiofs mount of its own key subdirectory
-      # containing its private key and netproxy's public key — never any other VM's key.
+      # containing its private key and the gateway's public key — never any other VM's key.
       (lib.mkIf wgEnabled {
         systemd.tmpfiles.rules = [
           "d ${wg.keyDir} 0700 root root -"
@@ -162,6 +146,7 @@ in
               script = ''
                 set -euo pipefail
                 KEY_DIR="${wg.keyDir}"
+                SERVER_NAME="${wgServerVm.name}"
                 install -d -m 0700 "$KEY_DIR"
 
                 ensure_keypair() {
@@ -175,15 +160,15 @@ in
                   chmod 0444 "$dir/public.key"
                 }
 
-                ensure_keypair netproxy
-                NETPROXY_PUB="$(cat "$KEY_DIR/netproxy/public.key")"
+                ensure_keypair "$SERVER_NAME"
+                SERVER_PUB="$(cat "$KEY_DIR/$SERVER_NAME/public.key")"
 
-                PEERS_TMP="$KEY_DIR/netproxy/peers.conf.tmp"
+                PEERS_TMP="$KEY_DIR/$SERVER_NAME/peers.conf.tmp"
                 : > "$PEERS_TMP"
 
                 ${lib.concatMapStringsSep "\n" (peer: ''
                   ensure_keypair "${peer.name}"
-                  printf '%s\n' "$NETPROXY_PUB" > "$KEY_DIR/${peer.name}/netproxy.pub"
+                  printf '%s\n' "$SERVER_PUB" > "$KEY_DIR/${peer.name}/netproxy.pub"
                   chmod 0444 "$KEY_DIR/${peer.name}/netproxy.pub"
                   cat >> "$PEERS_TMP" <<EOF
                   [Peer]
@@ -194,23 +179,23 @@ in
                 '') wgPeerSpecs}
 
                 chmod 0400 "$PEERS_TMP"
-                mv "$PEERS_TMP" "$KEY_DIR/netproxy/peers.conf"
+                mv "$PEERS_TMP" "$KEY_DIR/$SERVER_NAME/peers.conf"
               '';
             };
 
-            # Optional host-side transparent WireGuard tunnel to netproxy.
+            # Optional host-side transparent WireGuard tunnel to the WireGuard gateway MicroVM.
             # Off by default; toggle cleanly via `vm-proxy on host` / `vm-proxy off host`.
             wg-proxy-host = {
-              description = "Host transparent WireGuard tunnel to netproxy MicroVM";
+              description = "Host transparent WireGuard tunnel to ${wgServerVm.name} MicroVM";
               wants = [ "network-online.target" ];
               requires = [
                 "microvm-wg-keys.service"
-                "microvm@netproxy.service"
+                "microvm@${wgServerVm.name}.service"
               ];
               after = [
                 "network-online.target"
                 "microvm-wg-keys.service"
-                "microvm@netproxy.service"
+                "microvm@${wgServerVm.name}.service"
               ];
               wantedBy = lib.optional wg.enableHostAutoStart "multi-user.target";
               path = [
@@ -231,7 +216,7 @@ in
                   private-key "${wg.keyDir}/host/private.key" \
                   fwmark 51820 \
                   peer "$(cat "${wg.keyDir}/host/netproxy.pub")" \
-                  endpoint "${cfg.vms.netproxy.ip}:${toString wg.port}" \
+                  endpoint "${wgServerVm.ip}:${toString wg.port}" \
                   allowed-ips 0.0.0.0/0 \
                   persistent-keepalive 25
                 ip link set mtu 1420 up dev wg-proxy
@@ -249,47 +234,6 @@ in
               '';
             };
           };
-      })
-
-      # Transparent localhost:7890 -> netproxy VM forwarder so existing host applications
-      # configured for 127.0.0.1:7890 continue working without running sing-box/clash as root.
-      (lib.mkIf (cfg.enableNetproxyLocalForward && cfg.vms.netproxy.enable) {
-        systemd.sockets.netproxy-local-forward = {
-          description = "Localhost proxy socket forwarded to netproxy MicroVM";
-          wantedBy = [ "sockets.target" ];
-          socketConfig = {
-            ListenStream = [
-              "127.0.0.1:7890"
-              "[::1]:7890"
-            ];
-            ReusePort = true;
-          };
-        };
-
-        systemd.services.netproxy-local-forward = {
-          description = "Forward localhost:7890 to netproxy MicroVM";
-          requires = [ "netproxy-local-forward.socket" ];
-          after = [
-            "netproxy-local-forward.socket"
-            "microvm@netproxy.service"
-          ];
-          serviceConfig = {
-            ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd --exit-idle-time=5m ${cfg.vms.netproxy.ip}:7890";
-            DynamicUser = true;
-            NoNewPrivileges = true;
-            PrivateTmp = true;
-            PrivateDevices = true;
-            ProtectSystem = "strict";
-            ProtectHome = true;
-            ProtectKernelTunables = true;
-            ProtectKernelModules = true;
-            ProtectControlGroups = true;
-            RestrictAddressFamilies = [
-              "AF_INET"
-              "AF_INET6"
-            ];
-          };
-        };
       })
     ]
   );

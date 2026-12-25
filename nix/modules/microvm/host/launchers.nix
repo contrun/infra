@@ -11,8 +11,13 @@ let
   sshKeyDir = cfg.sshKeyDir;
   sshPrivKey = "${sshKeyDir}/id_ed25519";
 
-  allVmNames = builtins.attrNames cfg.vms;
-  enabledVmNames = builtins.filter (name: cfg.vms.${name}.enable) allVmNames;
+  enabledVms = builtins.filter (vm: vm.enable) (builtins.attrValues cfg.vms);
+  enabledVmNames = map (vm: vm.name) enabledVms;
+
+  wgServerVms = builtins.filter (vm: vm.wgRole == "server") enabledVms;
+  wgServerVm = if wgServerVms == [ ] then null else builtins.head wgServerVms;
+  wgClientVms = builtins.filter (vm: vm.wgRole == "client") enabledVms;
+  wgEnabled = cfg.wgProxy.enable && wgServerVm != null;
 
   mkEnsureVmSnippet = vmName: ip: ''
     mkdir -p "$HOME/.local/state"
@@ -35,8 +40,7 @@ let
   # - Uses direct uncompressed AF_VSOCK (`--vsock --compress none`) to avoid OpenSSH
   #   encryption, TCP/TAP framing, and LZ4 CPU overhead on video frames.
   # - Attaches Sway/Wayland security-context-v1 (`--secctx`) isolation.
-  # - When `defaultCommand` is set, invoking with no arguments runs `defaultCommand`;
-  #   otherwise a command must be supplied on the command line (e.g. `vm-aidev-gui <cmd>`).
+  # - Relies on `/etc/ssh/ssh_config.d/90-microvm-isolation.conf` for HostName, User, and SSH options.
   mkVmGuiLauncher =
     {
       name,
@@ -171,8 +175,6 @@ let
 
         lines = src_desktop.read_text(encoding="utf-8").splitlines()
 
-        # Detect original Icon= in [Desktop Entry] so we can expose matching package icons
-        # under a non-colliding `${desktopId}` name.
         orig_icon = None
         section = None
         for line in lines:
@@ -300,18 +302,9 @@ let
       resolvedLauncher =
         if launcher != null then
           launcher
-        else if binName != null then
-          mkVmGuiLauncher {
-            name = binName;
-            inherit vmName user defaultCommand;
-          }
-        else if vmName == "browser" then
-          vmBrowser
-        else if vmName == "aidev" then
-          vmAidevGui
         else
           mkVmGuiLauncher {
-            name = "vm-${vmName}-gui";
+            name = if binName != null then binName else "vm-${vmName}-gui";
             inherit vmName user defaultCommand;
           };
       desktop = mkVmDesktopEntry {
@@ -328,68 +321,6 @@ let
       };
     in
     lib.optional (binName != null && launcher == null) resolvedLauncher ++ [ desktop ];
-
-  vmBrowser = mkVmGuiLauncher {
-    name = "vm-browser";
-    vmName = "browser";
-    defaultCommand = "firefox-devedition";
-  };
-
-  # Wrapped desktop entries (and optional CLI shims) for GUI apps running in the browser MicroVM.
-  # Additional apps (e.g. zotero) can be added here with a single `mkVmApp` call once installed in the VM.
-  browserVmApps = lib.concatLists [
-    (mkVmApp {
-      pkg = pkgs.firefox-devedition;
-      desktopId = "vm-browser";
-      vmName = "browser";
-      launcher = vmBrowser;
-      desktopFile = "firefox-devedition.desktop";
-      desktopName = "VM Browser (Firefox Developer Edition)";
-      extraKeywords = [
-        "vm-browser"
-        "browser"
-        "firefox"
-      ];
-    })
-    (mkVmApp {
-      pkg = pkgs.chromium;
-      desktopId = "vm-chromium";
-      vmName = "browser";
-      binName = "vm-chromium";
-      defaultCommand = "chromium";
-      desktopFile = "chromium-browser.desktop";
-      desktopName = "VM Chromium";
-      extraKeywords = [
-        "vm-chromium"
-        "browser"
-        "chromium"
-        "chrome"
-      ];
-    })
-  ];
-
-  vmAidev = pkgs.writeShellApplication {
-    name = "vm-aidev";
-    runtimeInputs = with pkgs; [
-      systemd
-      openssh
-      netcat
-      coreutils
-    ];
-    text = ''
-      ${mkEnsureVmSnippet "aidev" cfg.vms.aidev.ip}
-      if [ "$#" -eq 0 ]; then
-        exec ssh -t ${cfg.vms.aidev.name}.vm "cd /workspace && exec \$SHELL -l"
-      else
-        exec ssh -t ${cfg.vms.aidev.name}.vm -- "$@"
-      fi
-    '';
-  };
-
-  vmAidevGui = mkVmGuiLauncher {
-    name = "vm-aidev-gui";
-    vmName = "aidev";
-  };
 
   vmCtl =
     vmName:
@@ -417,135 +348,151 @@ let
     name = "vm-status";
     runtimeInputs = with pkgs; [ systemd ];
     text = ''
-      for vm in netproxy fileshare browser aidev; do
+      for vm in ${lib.escapeShellArgs enabledVmNames}; do
         state=$(systemctl is-active "microvm@$vm.service" 2>/dev/null || true)
         printf "%-12s %s\n" "$vm" "$state"
       done
     '';
   };
 
-  # Dynamic runtime controller for WireGuard-based per-VM proxy routing and netproxy's TUN proxy.
-  vmProxy = pkgs.writeShellApplication {
-    name = "vm-proxy";
-    runtimeInputs = with pkgs; [
-      systemd
-      openssh
-      coreutils
-    ];
-    text = ''
-      usage() {
-        cat >&2 <<'EOF'
-      Usage:
-        vm-proxy status                     Show wg-proxy state per VM & netproxy TUN state
-        vm-proxy on  <browser|aidev|fileshare|host>   Route target through netproxy via WireGuard
-        vm-proxy off <browser|aidev|fileshare|host>   Bypass netproxy (direct NAT) for target
-        vm-proxy tun <on|off|status>        Enable/disable sing-box TUN capture inside netproxy
-      EOF
-        exit 1
-      }
+  # Dynamic runtime controller for WireGuard-based per-VM proxy routing and gateway TUN proxy.
+  # Discovers gateway and client VMs automatically from `cfg.vms`.
+  vmProxy =
+    let
+      clientNames = map (vm: vm.name) wgClientVms;
+      targetHint = lib.concatStringsSep "|" (clientNames ++ [ "host" ]);
+    in
+    pkgs.writeShellApplication {
+      name = "vm-proxy";
+      runtimeInputs = with pkgs; [
+        systemd
+        openssh
+        coreutils
+      ];
+      text = ''
+        usage() {
+          cat >&2 <<'EOF'
+        Usage:
+          vm-proxy status                     Show wg-proxy state per VM & gateway TUN state
+          vm-proxy on  <${targetHint}>   Route target through ${wgServerVm.name} via WireGuard
+          vm-proxy off <${targetHint}>   Bypass ${wgServerVm.name} (direct NAT) for target
+          vm-proxy tun <on|off|status>        Enable/disable sing-box TUN capture inside ${wgServerVm.name}
+        EOF
+          exit 1
+        }
 
-      vm_ip() {
-        case "$1" in
-          netproxy)  echo "${cfg.vms.netproxy.ip}" ;;
-          fileshare) echo "${cfg.vms.fileshare.ip}" ;;
-          browser)   echo "${cfg.vms.browser.ip}" ;;
-          aidev)     echo "${cfg.vms.aidev.ip}" ;;
-          *)         return 1 ;;
-        esac
-      }
-
-      ssh_vm() {
-        local ip="$1"
-        shift
-        mkdir -p "$HOME/.local/state"
-        if [ ! -r "${sshPrivKey}" ]; then
-          systemctl start microvm-ssh-keys.service
-        fi
-        ssh "root@$ip" -- "$@"
-      }
-
-      cmd="''${1:-status}"
-      case "$cmd" in
-        status)
-          net_state=$(systemctl is-active microvm@netproxy.service 2>/dev/null || true)
-          if [ "$net_state" = "active" ]; then
-            tun_state=$(ssh_vm "${cfg.vms.netproxy.ip}" "systemctl is-active sing-box.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
-            wg_srv=$(ssh_vm "${cfg.vms.netproxy.ip}" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
-          else
-            tun_state="vm-stopped"
-            wg_srv="vm-stopped"
-          fi
-          printf "%-12s vm=%-10s wg-server=%-12s sing-box-tun=%s\n" "netproxy" "$net_state" "$wg_srv" "$tun_state"
-
-          host_wg=$(systemctl is-active wg-proxy-host.service 2>/dev/null || true)
-          printf "%-12s vm=%-10s wg-proxy=%s\n" "host" "bare-metal" "$host_wg"
-
-          for vm in fileshare browser aidev; do
-            st=$(systemctl is-active "microvm@$vm.service" 2>/dev/null || true)
-            if [ "$st" = "active" ]; then
-              ip=$(vm_ip "$vm")
-              wg_st=$(ssh_vm "$ip" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
-            else
-              wg_st="vm-stopped"
-            fi
-            printf "%-12s vm=%-10s wg-proxy=%s\n" "$vm" "$st" "$wg_st"
-          done
-          ;;
-
-        on|off)
-          target="''${2:-}"
-          [ -n "$target" ] || usage
-          action="start"
-          [ "$cmd" = "off" ] && action="stop"
-
-          if [ "$target" = "host" ]; then
-            exec systemctl "$action" wg-proxy-host.service
-          fi
-
-          ip=$(vm_ip "$target") || usage
-          if ! systemctl is-active --quiet "microvm@$target.service"; then
-            echo "microvm@$target.service is not running." >&2
-            exit 1
-          fi
-          if [ "$cmd" = "on" ] && ! systemctl is-active --quiet microvm@netproxy.service; then
-            echo "Starting microvm@netproxy.service first..." >&2
-            systemctl start microvm@netproxy.service
-          fi
-          ssh_vm "$ip" "systemctl $action wg-proxy.service"
-          echo "$target: wg-proxy $cmd"
-          ;;
-
-        tun)
-          sub="''${2:-status}"
-          if ! systemctl is-active --quiet microvm@netproxy.service; then
-            echo "microvm@netproxy.service is not running." >&2
-            exit 1
-          fi
-          case "$sub" in
-            on)
-              ssh_vm "${cfg.vms.netproxy.ip}" "systemctl start sing-box.service"
-              echo "netproxy: sing-box TUN enabled"
-              ;;
-            off)
-              ssh_vm "${cfg.vms.netproxy.ip}" "systemctl stop sing-box.service"
-              echo "netproxy: sing-box TUN disabled (direct NAT forwarding)"
-              ;;
-            status)
-              ssh_vm "${cfg.vms.netproxy.ip}" "systemctl status sing-box.service --no-pager"
-              ;;
-            *) usage ;;
+        vm_ip() {
+          case "$1" in
+            ${lib.concatMapStringsSep "\n" (vm: "${vm.name}) echo \"${vm.ip}\" ;;") enabledVms}
+            *) return 1 ;;
           esac
-          ;;
+        }
 
-        *)
-          usage
-          ;;
-      esac
-    '';
-  };
+        ssh_vm() {
+          local ip="$1"
+          shift
+          mkdir -p "$HOME/.local/state"
+          if [ ! -r "${sshPrivKey}" ]; then
+            systemctl start microvm-ssh-keys.service
+          fi
+          ssh "root@$ip" -- "$@"
+        }
+
+        cmd="''${1:-status}"
+        case "$cmd" in
+          status)
+            net_state=$(systemctl is-active microvm@${wgServerVm.name}.service 2>/dev/null || true)
+            if [ "$net_state" = "active" ]; then
+              tun_state=$(ssh_vm "${wgServerVm.ip}" "systemctl is-active sing-box.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
+              wg_srv=$(ssh_vm "${wgServerVm.ip}" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
+            else
+              tun_state="vm-stopped"
+              wg_srv="vm-stopped"
+            fi
+            printf "%-12s vm=%-10s wg-server=%-12s sing-box-tun=%s\n" "${wgServerVm.name}" "$net_state" "$wg_srv" "$tun_state"
+
+            host_wg=$(systemctl is-active wg-proxy-host.service 2>/dev/null || true)
+            printf "%-12s vm=%-10s wg-proxy=%s\n" "host" "bare-metal" "$host_wg"
+
+            for vm in ${lib.escapeShellArgs clientNames}; do
+              st=$(systemctl is-active "microvm@$vm.service" 2>/dev/null || true)
+              if [ "$st" = "active" ]; then
+                ip=$(vm_ip "$vm")
+                wg_st=$(ssh_vm "$ip" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
+              else
+                wg_st="vm-stopped"
+              fi
+              printf "%-12s vm=%-10s wg-proxy=%s\n" "$vm" "$st" "$wg_st"
+            done
+            ;;
+
+          on|off)
+            target="''${2:-}"
+            [ -n "$target" ] || usage
+            action="start"
+            [ "$cmd" = "off" ] && action="stop"
+
+            if [ "$target" = "host" ]; then
+              exec systemctl "$action" wg-proxy-host.service
+            fi
+
+            ip=$(vm_ip "$target") || usage
+            if ! systemctl is-active --quiet "microvm@$target.service"; then
+              echo "microvm@$target.service is not running." >&2
+              exit 1
+            fi
+            if [ "$cmd" = "on" ] && ! systemctl is-active --quiet microvm@${wgServerVm.name}.service; then
+              echo "Starting microvm@${wgServerVm.name}.service first..." >&2
+              systemctl start microvm@${wgServerVm.name}.service
+            fi
+            ssh_vm "$ip" "systemctl $action wg-proxy.service"
+            echo "$target: wg-proxy $cmd"
+            ;;
+
+          tun)
+            sub="''${2:-status}"
+            if ! systemctl is-active --quiet microvm@${wgServerVm.name}.service; then
+              echo "microvm@${wgServerVm.name}.service is not running." >&2
+              exit 1
+            fi
+            case "$sub" in
+              on)
+                ssh_vm "${wgServerVm.ip}" "systemctl start sing-box.service"
+                echo "${wgServerVm.name}: sing-box TUN enabled"
+                ;;
+              off)
+                ssh_vm "${wgServerVm.ip}" "systemctl stop sing-box.service"
+                echo "${wgServerVm.name}: sing-box TUN disabled (direct NAT forwarding)"
+                ;;
+              status)
+                ssh_vm "${wgServerVm.ip}" "systemctl status sing-box.service --no-pager"
+                ;;
+              *) usage ;;
+            esac
+            ;;
+
+          *)
+            usage
+            ;;
+        esac
+      '';
+    };
 in
 {
-  config = lib.mkIf cfg.enable {
+  config = lib.mkMerge [
+    {
+      # Expose reusable launcher/desktop-wrapper helpers to per-VM modules.
+      prefs.microvmIsolation.lib = {
+        inherit
+          mkEnsureVmSnippet
+          mkVmGuiLauncher
+          mkVmDesktopEntry
+          mkVmApp
+          vmCtl
+          ;
+      };
+    }
+    (lib.mkIf cfg.enable {
     # Generate an ephemeral per-boot Ed25519 keypair in tmpfs (/run/microvm-ssh) so
     # the host can seamlessly log into every MicroVM without relying on personal/TPM keys.
     # Only `<sshKeyDir>/pub` (public key only) is mounted read-only into guests; the private
@@ -603,37 +550,25 @@ in
         };
       };
 
-    # Configure host SSH client so direct `ssh aidev.vm`, `ssh browser.vm`, `ssh <vm-ip>`,
-    # launchers, and VS Code Remote-SSH share a single source of truth for per-VM HostName,
-    # User, ephemeral key, and hardened connection options.
-    environment.etc."ssh/ssh_config.d/90-microvm-isolation.conf".text = ''
-      ${lib.concatMapStringsSep "\n" (
-        vmName:
-        let
-          vm = cfg.vms.${vmName};
-        in
-        ''
+    # Single source of truth for per-VM HostName, User, ephemeral key, and hardened SSH options.
+    environment.etc."ssh/ssh_config.d/90-microvm-isolation.conf" = lib.mkIf (enabledVms != [ ]) {
+      text = ''
+        ${lib.concatMapStringsSep "\n" (vm: ''
           Host ${vm.name}.vm ${vm.ip}
             HostName ${vm.ip}
             User ${vm.user}
-        ''
-      ) allVmNames}
-      Host ${lib.concatMapStringsSep " " (vmName: "${cfg.vms.${vmName}.name}.vm ${cfg.vms.${vmName}.ip}") allVmNames}
-        IdentityFile ${sshPrivKey}
-        IdentitiesOnly yes
-        ForwardAgent no
-        ForwardX11 no
-        StrictHostKeyChecking accept-new
-        UserKnownHostsFile ~/.local/state/microvm-known-hosts
-        ConnectTimeout 5
-        ServerAliveInterval 30
-    '';
-
-    # Dedicated host-side directories shared into specific MicroVMs (least privilege).
-    systemd.tmpfiles.rules =
-      lib.optional cfg.vms.browser.enable "d ${prefs.home}/Downloads/browser-vm 0750 ${prefs.owner} ${prefs.ownerGroup} -"
-      ++ lib.optional cfg.vms.aidev.enable "d ${prefs.home}/Workspace/sandbox 0750 ${prefs.owner} ${prefs.ownerGroup} -"
-      ++ lib.optional cfg.vms.fileshare.enable "d /var/lib/microvms/fileshare/shared 0770 ${prefs.owner} ${prefs.ownerGroup} -";
+        '') enabledVms}
+        Host ${lib.concatMapStringsSep " " (vm: "${vm.name}.vm ${vm.ip}") enabledVms}
+          IdentityFile ${sshPrivKey}
+          IdentitiesOnly yes
+          ForwardAgent no
+          ForwardX11 no
+          StrictHostKeyChecking accept-new
+          UserKnownHostsFile ~/.local/state/microvm-known-hosts
+          ConnectTimeout 5
+          ServerAliveInterval 30
+      '';
+    };
 
     # Allow members of @wheel to start/stop/restart MicroVMs, keygen, and wg-proxy-host without interactive sudo prompts.
     security.polkit.extraConfig = ''
@@ -646,18 +581,11 @@ in
       });
     '';
 
-    environment.systemPackages =
-      [
-        pkgs.waypipe
-        vmStatus
-      ]
-      ++ lib.optional (cfg.wgProxy.enable && cfg.vms.netproxy.enable) vmProxy
-      ++ lib.optionals cfg.vms.browser.enable ([ vmBrowser ] ++ browserVmApps)
-      ++ lib.optionals cfg.vms.aidev.enable [
-        vmAidev
-        vmAidevGui
-      ]
-      ++ lib.optional cfg.vms.fileshare.enable (vmCtl "fileshare")
-      ++ lib.optional cfg.vms.netproxy.enable (vmCtl "netproxy");
-  };
+    environment.systemPackages = [
+      pkgs.waypipe
+      vmStatus
+    ]
+    ++ lib.optional wgEnabled vmProxy;
+    })
+  ];
 }

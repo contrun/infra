@@ -110,18 +110,22 @@ let
       inputs,
       ...
     }:
+    let
+      legacyMicrovmsFile = getNixConfig "microvms.nix";
+    in
     lib.optionalAttrs prefs.enableMicrovmHost {
       imports = [ inputs.microvm.nixosModules.host ];
-      microvm =
+      microvm = lib.optionalAttrs (builtins.pathExists legacyMicrovmsFile) (
         let
-          allVms = import (getNixConfig "microvms.nix") {
+          allVms = import legacyMicrovmsFile {
             inherit (inputs) microvm self;
             inherit system nixpkgs;
           };
         in
         {
           vms = lib.filterAttrs (name: vm: prefs.enabledMicroVmGuests ? "${name}") allVms;
-        };
+        }
+      );
     };
 
   microvmGuestConfiguration =

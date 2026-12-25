@@ -8,7 +8,6 @@
 
 let
   cfg = config.prefs.microvmIsolation;
-  swayCommand = "systemd-cat -t sway sway";
 
   # Preserve functional user groups from common.nix while stripping root-equivalent
   # `disk` (raw block device R/W) and `docker` groups.
