@@ -331,13 +331,18 @@
         overlays = (import (getNixConfig "overlays.nix") { inherit inputs; }) // {
           nixpkgsChannelsOverlay = self: super: {
             unstable = import inputs.nixpkgs-unstable {
-              inherit (super) system config;
+              system = super.stdenv.hostPlatform.system;
+              inherit (super) config;
             };
-            stable = import inputs.nixpkgs-stable { inherit (super) system config; };
+            stable = import inputs.nixpkgs-stable {
+              system = super.stdenv.hostPlatform.system;
+              inherit (super) config;
+            };
           };
 
           myPackagesOverlay = self: super: {
-            myPackages = inputs.self.packages.${super.system} // (super.myPackages or { });
+            myPackages =
+              inputs.self.packages.${super.stdenv.hostPlatform.system} // (super.myPackages or { });
           };
 
           patchedPkgs = (
