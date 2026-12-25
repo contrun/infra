@@ -40,6 +40,14 @@ let
 in
 {
   options.prefs.microvmIsolation.tailscale = {
+    hostname = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.networking.hostName}-vm";
+      description = ''
+        Tailscale hostname
+      '';
+    };
+
     dnsDomains = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ "~ts.net" ];
@@ -118,6 +126,7 @@ in
               useRoutingFeatures = "both";
               openFirewall = true;
               disableTaildrop = cfg.tailscale.disableTaildrop;
+              extraSetFlags = [ "--hostname" cfg.tailscale.hostname ];
             };
 
             # Ensure guest systemd-networkd leaves tailscale0 unmanaged (mkBaseGuest uses
