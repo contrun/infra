@@ -171,7 +171,9 @@ in
 
             # Masquerade host traffic leaving tailscale0 to this VM's Tailscale IP so remote
             # Tailscale peers and Quad100 MagicDNS route replies back cleanly.
-            networking.nftables.tables.ts-nat = {
+            # NOTE: Do NOT name this table `ts-nat` (or `ts-filter`), as tailscaled's startup
+            # cleanup explicitly deletes tables with those reserved names.
+            networking.nftables.tables.host-tailscale-nat = {
               family = "ip";
               content = ''
                 chain postrouting {
