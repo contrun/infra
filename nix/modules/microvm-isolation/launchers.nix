@@ -11,9 +11,8 @@ let
   sshKeyDir = cfg.sshKeyDir;
   sshPrivKey = "${sshKeyDir}/id_ed25519";
 
-  enabledVmNames = builtins.filter (name: cfg.vms.${name}.enable) (builtins.attrNames cfg.vms);
-
-  sshOpts = ''-o IdentitiesOnly=yes -i "${sshPrivKey}" -o ForwardAgent=no -o ForwardX11=no -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$HOME/.local/state/microvm-known-hosts" -o ConnectTimeout=5 -o ServerAliveInterval=30'';
+  allVmNames = builtins.attrNames cfg.vms;
+  enabledVmNames = builtins.filter (name: cfg.vms.${name}.enable) allVmNames;
 
   mkEnsureVmSnippet = vmName: ip: ''
     mkdir -p "$HOME/.local/state"
@@ -42,12 +41,19 @@ let
     {
       name,
       vmName,
-      user,
+      user ? cfg.vms.${vmName}.user,
       ip ? cfg.vms.${vmName}.ip,
       defaultCommand ? null,
       titlePrefix ? "[${vmName}] ",
       secctx ? "microvm-${vmName}",
     }:
+    let
+      sshTarget =
+        if user == cfg.vms.${vmName}.user && ip == cfg.vms.${vmName}.ip then
+          "${cfg.vms.${vmName}.name}.vm"
+        else
+          "${user}@${ip}";
+    in
     pkgs.writeShellApplication {
       inherit name;
       runtimeInputs = with pkgs; [
@@ -84,7 +90,8 @@ let
         trap cleanup EXIT INT TERM
         sleep 0.2
         remote_cmd=$(printf '%q ' "$@")
-        ssh ${sshOpts} ${user}@${ip} "exec waypipe --vsock -s 2:$port --compress none server -- $remote_cmd"
+        # shellcheck disable=SC2029
+        ssh ${sshTarget} "exec waypipe --vsock -s 2:$port --compress none server -- $remote_cmd"
       '';
     };
 
@@ -280,7 +287,7 @@ let
       pkg,
       desktopId,
       vmName,
-      user ? if vmName == "aidev" then "dev" else "user",
+      user ? cfg.vms.${vmName}.user,
       launcher ? null,
       binName ? null,
       defaultCommand ? null,
@@ -325,7 +332,6 @@ let
   vmBrowser = mkVmGuiLauncher {
     name = "vm-browser";
     vmName = "browser";
-    user = "user";
     defaultCommand = "firefox-devedition";
   };
 
@@ -373,9 +379,9 @@ let
     text = ''
       ${mkEnsureVmSnippet "aidev" cfg.vms.aidev.ip}
       if [ "$#" -eq 0 ]; then
-        exec ssh -t ${sshOpts} dev@${cfg.vms.aidev.ip} "cd /workspace && exec \$SHELL -l"
+        exec ssh -t ${cfg.vms.aidev.name}.vm "cd /workspace && exec \$SHELL -l"
       else
-        exec ssh -t ${sshOpts} dev@${cfg.vms.aidev.ip} -- "$@"
+        exec ssh -t ${cfg.vms.aidev.name}.vm -- "$@"
       fi
     '';
   };
@@ -383,7 +389,6 @@ let
   vmAidevGui = mkVmGuiLauncher {
     name = "vm-aidev-gui";
     vmName = "aidev";
-    user = "dev";
   };
 
   vmCtl =
@@ -456,7 +461,7 @@ let
         if [ ! -r "${sshPrivKey}" ]; then
           systemctl start microvm-ssh-keys.service
         fi
-        ssh ${sshOpts} "root@$ip" -- "$@"
+        ssh "root@$ip" -- "$@"
       }
 
       cmd="''${1:-status}"
@@ -598,16 +603,30 @@ in
         };
       };
 
-    # Configure host SSH client so direct `ssh dev@aidev.vm`, `ssh user@browser.vm`,
-    # or VS Code Remote-SSH automatically uses the ephemeral key with ForwardAgent disabled.
+    # Configure host SSH client so direct `ssh aidev.vm`, `ssh browser.vm`, `ssh <vm-ip>`,
+    # launchers, and VS Code Remote-SSH share a single source of truth for per-VM HostName,
+    # User, ephemeral key, and hardened connection options.
     environment.etc."ssh/ssh_config.d/90-microvm-isolation.conf".text = ''
-      Host netproxy.vm fileshare.vm browser.vm aidev.vm ${cfg.vms.netproxy.ip} ${cfg.vms.fileshare.ip} ${cfg.vms.browser.ip} ${cfg.vms.aidev.ip}
+      ${lib.concatMapStringsSep "\n" (
+        vmName:
+        let
+          vm = cfg.vms.${vmName};
+        in
+        ''
+          Host ${vm.name}.vm ${vm.ip}
+            HostName ${vm.ip}
+            User ${vm.user}
+        ''
+      ) allVmNames}
+      Host ${lib.concatMapStringsSep " " (vmName: "${cfg.vms.${vmName}.name}.vm ${cfg.vms.${vmName}.ip}") allVmNames}
         IdentityFile ${sshPrivKey}
         IdentitiesOnly yes
         ForwardAgent no
         ForwardX11 no
         StrictHostKeyChecking accept-new
         UserKnownHostsFile ~/.local/state/microvm-known-hosts
+        ConnectTimeout 5
+        ServerAliveInterval 30
     '';
 
     # Dedicated host-side directories shared into specific MicroVMs (least privilege).

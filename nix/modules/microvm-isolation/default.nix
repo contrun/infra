@@ -20,14 +20,20 @@ let
       defaultVcpu,
       defaultMem,
       defaultHostOctet,
+      defaultUser ? "user",
       defaultUseProxy ? false,
       defaultProxyOnly ? false,
     }:
     {
       name = lib.mkOption {
-        type = lib.types.string;
+        type = lib.types.str;
         default = name;
         description = "Name of the MicroVM.";
+      };
+      user = lib.mkOption {
+        type = lib.types.str;
+        default = defaultUser;
+        description = "Default login / SSH user for the ${description} MicroVM.";
       };
       enable = lib.mkOption {
         type = lib.types.bool;
@@ -176,6 +182,7 @@ in
           defaultVcpu = 2;
           defaultMem = 1024;
           defaultHostOctet = 11;
+          defaultUser = "root";
           defaultUseProxy = false;
         })
         // {
@@ -198,6 +205,7 @@ in
         defaultVcpu = 2;
         defaultMem = 1024;
         defaultHostOctet = 10;
+        defaultUser = "share";
         defaultUseProxy = false;
       };
       browser = mkVmOption {
@@ -207,6 +215,7 @@ in
         defaultVcpu = 6;
         defaultMem = 6144;
         defaultHostOctet = 20;
+        defaultUser = "user";
         defaultUseProxy = true;
       };
       aidev = mkVmOption {
@@ -216,6 +225,7 @@ in
         defaultVcpu = 6;
         defaultMem = 8192;
         defaultHostOctet = 30;
+        defaultUser = "dev";
         defaultUseProxy = true;
       };
     };

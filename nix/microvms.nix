@@ -459,7 +459,7 @@ in
         autoStart = cfg.useProxy;
       })
       {
-        users.users.share = {
+        users.users.${cfg.user} = {
           isNormalUser = true;
           uid = ownerUid;
           group = "users";
@@ -486,7 +486,7 @@ in
               writable = "yes";
               printable = "no";
               "create mask" = "0644";
-              "force user" = "share";
+              "force user" = cfg.user;
               "force group" = "users";
             };
           };
@@ -499,7 +499,7 @@ in
           chrootlocalUser = true;
           allowWriteableChroot = true;
           localRoot = "/srv/share";
-          userlist = [ "share" ];
+          userlist = [ cfg.user ];
           userlistEnable = true;
         };
 
@@ -536,7 +536,7 @@ in
             proto = "virtiofs";
             tag = "browser-downloads";
             source = "${ownerHome}/Downloads/browser-vm";
-            mountPoint = "/home/user/Downloads";
+            mountPoint = "/home/${cfg.user}/Downloads";
             readOnly = false;
           }
         ];
@@ -544,7 +544,7 @@ in
           {
             image = "browser-home.img";
             label = "browser-home";
-            mountPoint = "/home/user";
+            mountPoint = "/home/${cfg.user}";
             size = 16384;
           }
         ];
@@ -555,7 +555,7 @@ in
         autoStart = cfg.useProxy;
       })
       {
-        users.users.user = {
+        users.users.${cfg.user} = {
           isNormalUser = true;
           uid = ownerUid;
           group = "users";
@@ -563,16 +563,16 @@ in
             "video"
             "render"
           ];
-          home = "/home/user";
+          home = "/home/${cfg.user}";
           createHome = true;
           openssh.authorizedKeys.keys = sshKeys;
         };
 
-        # Ensure the mounted ext4 home volume root is owned by `user:users` (mkfs.ext4 defaults to root:root 0755).
+        # Ensure the mounted ext4 home volume root is owned by `${cfg.user}:users` (mkfs.ext4 defaults to root:root 0755).
         systemd.tmpfiles.rules = [
-          "z /home/user 0750 user users -"
-          "d /home/user/.cache 0750 user users -"
-          "d /home/user/.config 0750 user users -"
+          "z /home/${cfg.user} 0750 ${cfg.user} users -"
+          "d /home/${cfg.user}/.cache 0750 ${cfg.user} users -"
+          "d /home/${cfg.user}/.config 0750 ${cfg.user} users -"
         ];
 
         # Hardware-accelerated OpenGL (Zink on Venus) + Vulkan (Venus) + DMABUF for waypipe & browsers.
@@ -650,7 +650,7 @@ in
           {
             image = "aidev-home.img";
             label = "aidev-home";
-            mountPoint = "/home/dev";
+            mountPoint = "/home/${cfg.user}";
             size = 32768;
           }
           {
@@ -673,11 +673,11 @@ in
           registerClosure = false;
         };
 
-        users.users.dev = {
+        users.users.${cfg.user} = {
           isNormalUser = true;
           uid = ownerUid;
           group = "users";
-          home = "/home/dev";
+          home = "/home/${cfg.user}";
           createHome = true;
           shell = pkgs.zsh;
           extraGroups = [
@@ -702,11 +702,11 @@ in
           dockerCompat = true;
         };
 
-        # Ensure the mounted ext4 home volume root is owned by `dev:users` (mkfs.ext4 defaults to root:root 0755).
+        # Ensure the mounted ext4 home volume root is owned by `${cfg.user}:users` (mkfs.ext4 defaults to root:root 0755).
         systemd.tmpfiles.rules = [
-          "z /home/dev 0750 dev users -"
-          "d /home/dev/.cache 0750 dev users -"
-          "d /home/dev/.config 0750 dev users -"
+          "z /home/${cfg.user} 0750 ${cfg.user} users -"
+          "d /home/${cfg.user}/.cache 0750 ${cfg.user} users -"
+          "d /home/${cfg.user}/.config 0750 ${cfg.user} users -"
         ];
 
         # Hardware-accelerated OpenGL (Zink on Venus) + Vulkan (Venus) + DMABUF for GUI editors via vm-aidev-gui.
