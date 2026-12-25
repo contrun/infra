@@ -1,7 +1,6 @@
 {
   config,
   lib,
-  pkgs,
   modulesPath,
   ...
 }:
@@ -30,6 +29,11 @@
   ];
   boot.kernelModules = [ "kvm-intel" ];
   boot.extraModulePackages = [ ];
+
+  boot.loader.grub.devices = [
+    "/dev/disk/by-id/nvme-eui.e8238fa6bf530001001b444a49fc6399"
+    "/dev/disk/by-id/nvme-eui.e8238fa6bf530001001b448b4b8ff5da"
+  ];
 
   fileSystems."/" = {
     device = "rpool/ROOT/nixos";
@@ -76,7 +80,11 @@
   # networking.interfaces.eno2.useDHCP = lib.mkDefault true;
   # networking.interfaces.wlo1.useDHCP = lib.mkDefault true;
 
-  services.xserver.videoDrivers = [ "modesetting" "displaylink" "nvidia" ];
+  services.xserver.videoDrivers = [
+    "modesetting"
+    "displaylink"
+    "nvidia"
+  ];
 
   powerManagement.cpuFreqGovernor = lib.mkDefault "powersave";
 

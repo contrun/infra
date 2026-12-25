@@ -47,16 +47,17 @@ let
     files;
 in
 {
-  # TODO: Remove makeOverridable.
-  # Workaround for `nixos-generate --flake`, see https://github.com/nix-community/nixos-generators/issues/110
-  "${hostname}" = (with inputs.nixpkgs.lib; makeOverridable nixosSystem) {
+  "${hostname}" = (inputs.nixpkgs.lib.nixosSystem) {
     modules =
       (readModulesDir ./modules)
       ++ (
         let
-          path = ./hosts + "/${hostname}.nix";
+          paths = [
+            (./hosts + "/${hostname}.nix")
+            (./hardware + "/${hostname}.nix")
+          ];
         in
-        if builtins.pathExists path then [ path ] else [ ]
+        builtins.filter builtins.pathExists paths
       );
 
     specialArgs = moduleArgs;
