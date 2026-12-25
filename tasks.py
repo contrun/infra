@@ -209,11 +209,10 @@ def home_manager_bootstrap(c: Context, system=None, extra_nix_flags=""):
 # --- NixOS Operations ---
 @task(pre=[create_tmp_dirs])
 def nixos_prefs(c: Context, host=DEFAULT_HOST):
-    """Export host NixOS preferences to JSON."""
+    """Export host NixOS legacy preferences to JSON."""
     jq = "jq" if shutil.which("jq") else "cat"
     cmd = (
-        f"nix eval --impure --raw --expr "
-        f'"(builtins.getFlake (builtins.toString ./.)).nixosConfigurations.{host}.config.passthru.prefsJson"'
+        f"nix eval --json .#nixosConfigurations.{host}.config.prefs.legacy"
         f" | {jq} | tee tmp/prefs.{host}.json"
     )
     c.run(cmd)

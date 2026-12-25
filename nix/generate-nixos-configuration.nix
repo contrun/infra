@@ -1,26 +1,17 @@
 {
   hostname,
-  prefs,
+  system,
   inputs,
   nixpkgsConfig,
   ...
 }:
 let
-  inherit (prefs)
-    isMinimalSystem
-    isMaximalSystem
-    isVirtualMachine
-    ;
-
   moduleArgs = {
     inherit
       inputs
       hostname
-      prefs
+      system
       nixpkgsConfig
-      isMinimalSystem
-      isMaximalSystem
-      isVirtualMachine
       ;
   };
 

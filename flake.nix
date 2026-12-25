@@ -53,15 +53,14 @@
 
       getNixConfig = path: getConfig "nix/${path}";
 
-      getHostPreference =
-        hostname:
-        let
-          old =
-            ((import (getNixConfig "prefs.nix")) {
-              inherit hostname inputs;
-            }).pure;
-        in
-        old // { system = old.nixosSystem; };
+      fixedSystems = (import (getNixConfig "fixed-systems.nix")).systems;
+
+      hostSystems = fixedSystems // {
+        shl = "aarch64-linux";
+        gcv = "x86_64-darwin";
+      };
+
+      getHostSystem = hostname: hostSystems.${hostname} or "x86_64-linux";
 
       nixpkgsConfig = (import (getNixConfig "nixpkgs-config.nix"));
 
@@ -76,13 +75,13 @@
       generateHostConfigurations =
         hostname: inputs:
         let
-          prefs = getHostPreference hostname;
+          system = getHostSystem hostname;
         in
         import (getNixConfig "generate-nixos-configuration.nix") {
           inherit
             self
             hostname
-            prefs
+            system
             inputs
             nixpkgsConfig
             ;
@@ -93,17 +92,14 @@
         let
           # The name may be of the format username@hostname or just hostname.
           matchResult = builtins.match "([^@]+)@([^@]+)" name;
-          username = if (matchResult == null) then prefs.owner else (builtins.elemAt matchResult 0);
+          username = if (matchResult == null) then "e" else (builtins.elemAt matchResult 0);
           hostname = if (matchResult == null) then name else (builtins.elemAt matchResult 1);
-          # If we are using the default home directory (which likely means that we haven't overriden it),
-          # then we are better of using /home/${username} in home-manager.
-          home = if (prefs.home == prefs.defaultHome) then "/home/${username}" else prefs.home;
+          home = "/home/${username}";
           configName = if (matchResult == null) then "${username}@${hostname}" else name;
-          prefs = getHostPreference hostname;
-          pkgs = getNixpkgs prefs.system;
+          system = getHostSystem hostname;
+          pkgs = getNixpkgs system;
           moduleArgs = {
-            inherit inputs hostname prefs;
-            inherit (prefs) isMinimalSystem isVirtualMachine system;
+            inherit inputs hostname system;
           };
           readModulesDir =
             path:
@@ -143,7 +139,6 @@
                 home = {
                   inherit username;
                   homeDirectory = home;
-                  stateVersion = prefs.homeManagerStateVersion;
                 };
               }
             ]
@@ -160,15 +155,15 @@
       generateDeployNode =
         hostname:
         let
-          p = getHostPreference hostname;
+          system = getHostSystem hostname;
         in
         {
           "${hostname}" = {
-            hostname = p.hostname;
+            inherit hostname;
             profiles = {
               system = {
                 user = "root";
-                path = inputs.deploy-rs.lib."${p.system}".activate.nixos self.nixosConfigurations."${p.hostname}";
+                path = inputs.deploy-rs.lib."${system}".activate.nixos self.nixosConfigurations."${hostname}";
               };
             };
           };
@@ -192,11 +187,7 @@
         "adx"
       ];
       darwinNodes = [ "gcv" ];
-      allHosts =
-        deployNodes
-        ++ vmNodes
-        ++ [ "default" ]
-        ++ (builtins.attrNames (import (getNixConfig "fixed-systems.nix")).systems);
+      allHosts = deployNodes ++ vmNodes ++ [ "default" ] ++ (builtins.attrNames fixedSystems);
       homeManagerHosts = [
         "madbox"
         "contrun@zklab-5"

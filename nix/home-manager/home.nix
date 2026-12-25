@@ -1,11 +1,13 @@
 {
+  config,
   pkgs,
   lib,
-  prefs,
   inputs,
   ...
 }:
 let
+  cfg = config.prefs.legacy;
+
   jupyterPkg = pkgs.python3.withPackages (
     ps: with ps; [
       ipykernel
@@ -23,7 +25,7 @@ let
 
   allPackages = builtins.foldl' (
     acc: collection: acc ++ (builtins.map (pkg: pkg) collection.packages)
-  ) [ ] (if prefs.installHomePackages then packageCollection else [ ]);
+  ) [ ] (if cfg.installHomePackages then packageCollection else [ ]);
 
   packageCollection = [
     {
@@ -303,7 +305,7 @@ let
           "expat"
           "mkcert"
         ]
-        ++ (if prefs.enableHomeManagerJupyter then [ jupyterPkg ] else [ ]);
+        ++ (if cfg.enableHomeManagerJupyter then [ jupyterPkg ] else [ ]);
     }
     {
       name = "multimedia";
@@ -668,38 +670,139 @@ let
   ];
 in
 {
-  programs = {
-    direnv = {
-      enable = true;
-      nix-direnv.enable = true;
+  # Legacy options migrated from nix/prefs.nix for nix/home-manager/home.nix.
+  # Options here will be gradually extracted into standalone modules under nix/home-manager/.
+  options.prefs.legacy = {
+    homeManagerStateVersion = lib.mkOption {
+      type = lib.types.str;
+      default = "21.05";
+      description = "Home Manager stateVersion.";
     };
-    mpv = with pkgs; {
-      enable = true;
-      scripts =
-        with mpvScripts;
-        lib.mkIf stdenv.hostPlatform.isLinux [
-          autosub
-          autosubsync-mpv
-          mpris
-          mpvacious
-          skipsilence
-          quality-menu
-          reload
-          uosc
-          thumbfast
-          sponsorblock
-        ];
+
+    installHomePackages = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to install the full Home Manager package collection.";
+    };
+
+    extraOutputsToInstall = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Extra package outputs to install in Home Manager.";
+    };
+
+    enableKdeConnect = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable KDE Connect user service.";
+    };
+
+    enableHomeManagerSyncthing = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Whether to enable Syncthing user service in Home Manager.";
+    };
+
+    enableHomeManagerTailScale = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable user-space Tailscale daemon in Home Manager.";
+    };
+
+    enableHomeManagerUnison = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable Unison file sync user service.";
+    };
+
+    enableHomeManagerRcloneServe = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable rclone serve user service.";
+    };
+
+    enableHomeManagerRcloneMount = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable rclone mount user service.";
+    };
+
+    enableHomeManagerRcloneSync = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable rclone sync user service.";
+    };
+
+    enableHomeManagerRcloneBisync = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable rclone bisync user service.";
+    };
+
+    enableHomeManagerWayvnc = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable headless Sway and wayvnc user services.";
+    };
+
+    enableHomeManagerJupyter = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable JupyterLab user service and package.";
+    };
+
+    enableHomeManagerGost = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable gost tunnel user service.";
+    };
+
+    enableHomeManagerCloudflared = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable cloudflared tunnel user service.";
+    };
+
+    enableHomeManagerXdgPortal = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether to enable XDG desktop portal in Home Manager.";
     };
   };
 
-  services = {
-    kdeconnect = {
-      enable = prefs.enableKdeConnect;
+  config = {
+    programs = {
+      direnv = {
+        enable = true;
+        nix-direnv.enable = true;
+      };
+      mpv = with pkgs; {
+        enable = true;
+        scripts =
+          with mpvScripts;
+          lib.mkIf stdenv.hostPlatform.isLinux [
+            autosub
+            autosubsync-mpv
+            mpris
+            mpvacious
+            skipsilence
+            quality-menu
+            reload
+            uosc
+            thumbfast
+            sponsorblock
+          ];
+      };
     };
-    syncthing = {
-      enable = prefs.enableHomeManagerSyncthing;
+
+    services = {
+      kdeconnect = {
+        enable = cfg.enableKdeConnect;
+      };
+      syncthing = {
+        enable = cfg.enableHomeManagerSyncthing;
+      };
     };
-  };
 
   systemd.user =
     let
@@ -762,7 +865,7 @@ in
         let
           name = "tailscaled";
         in
-        lib.optionalAttrs prefs.enableHomeManagerTailScale {
+        lib.optionalAttrs cfg.enableHomeManagerTailScale {
           services.${name} = {
             Unit = {
               Description = "user space tailscale daemon";
@@ -788,7 +891,7 @@ in
           name = "unison@";
 
         in
-        lib.optionalAttrs prefs.enableHomeManagerUnison {
+        lib.optionalAttrs cfg.enableHomeManagerUnison {
           services.${name} = {
             Unit = {
               Description = "Unison file sync";
@@ -839,7 +942,7 @@ in
         let
           name = "rclone-serve@";
         in
-        lib.optionalAttrs prefs.enableHomeManagerRcloneServe {
+        lib.optionalAttrs cfg.enableHomeManagerRcloneServe {
           services.${name} = {
             Unit = {
               Description = "rclone serve";
@@ -877,7 +980,7 @@ in
         let
           name = "rclone-mount@";
         in
-        lib.optionalAttrs prefs.enableHomeManagerRcloneMount {
+        lib.optionalAttrs cfg.enableHomeManagerRcloneMount {
           services.${name} = {
             Unit = {
               Description = "rclone mount";
@@ -936,17 +1039,17 @@ in
         let
           name = "rclone-sync@";
         in
-        lib.optionalAttrs prefs.enableHomeManagerRcloneSync {
+        lib.optionalAttrs cfg.enableHomeManagerRcloneSync {
           services.${name} =
             let
               # Convert the gitignore files to a rcloneignore file
               script = builtins.path {
                 name = "convert-gitignore-to-rcloneignore";
-                path = prefs.getDotfile "dot_bin/executable_convert-gitignore-to-rcloneignore.sh";
+                path = ../../home/dot_bin/executable_convert-gitignore-to-rcloneignore.sh;
               };
               defaultIgnore = builtins.path {
                 name = "rcloneignore";
-                path = prefs.getDotfile "dot_config/rclone/dot_rcloneignore";
+                path = ../../home/dot_config/rclone/dot_rcloneignore;
               };
             in
             {
@@ -1003,17 +1106,17 @@ in
         let
           name = "rclone-bisync@";
         in
-        lib.optionalAttrs prefs.enableHomeManagerRcloneBisync {
+        lib.optionalAttrs cfg.enableHomeManagerRcloneBisync {
           services.${name} =
             let
               # Convert the gitignore files to a rcloneignore file
               script = builtins.path {
                 name = "convert-gitignore-to-rcloneignore";
-                path = prefs.getDotfile "dot_bin/executable_convert-gitignore-to-rcloneignore.sh";
+                path = ../../home/dot_bin/executable_convert-gitignore-to-rcloneignore.sh;
               };
               defaultIgnore = builtins.path {
                 name = "rcloneignore";
-                path = prefs.getDotfile "dot_config/rclone/dot_rcloneignore";
+                path = ../../home/dot_config/rclone/dot_rcloneignore;
               };
             in
             {
@@ -1066,7 +1169,7 @@ in
         }
       )
 
-      (lib.optionalAttrs prefs.enableHomeManagerWayvnc (
+      (lib.optionalAttrs cfg.enableHomeManagerWayvnc (
         let
           env = [
             "WAYLAND_DISPLAY=wayland-1"
@@ -1148,7 +1251,7 @@ in
         let
           name = "jupyter";
         in
-        lib.optionalAttrs prefs.enableHomeManagerJupyter {
+        lib.optionalAttrs cfg.enableHomeManagerJupyter {
           services.${name} = {
             Unit = {
               Description = "jupyter notebooks";
@@ -1232,7 +1335,7 @@ in
               runtimeInputs = [ gost ];
             };
         in
-        lib.optionalAttrs prefs.enableHomeManagerGost {
+        lib.optionalAttrs cfg.enableHomeManagerGost {
           services.${unitName} = {
             Unit = {
               Description = "gost tunnel";
@@ -1264,7 +1367,7 @@ in
         let
           name = "cloudflared@";
         in
-        lib.optionalAttrs prefs.enableHomeManagerCloudflared {
+        lib.optionalAttrs cfg.enableHomeManagerCloudflared {
           services.${name} = {
             Unit = {
               Description = "cloudflared tunnel";
@@ -1304,9 +1407,9 @@ in
     ];
 
   home = {
-    extraOutputsToInstall = prefs.extraOutputsToInstall;
-    packages = allPackages ++ (lib.optionals prefs.enableHomeManagerTailScale [ pkgs.tailscale ]);
-    stateVersion = prefs.homeManagerStateVersion;
+    extraOutputsToInstall = cfg.extraOutputsToInstall;
+    packages = allPackages ++ (lib.optionals cfg.enableHomeManagerTailScale [ pkgs.tailscale ]);
+    stateVersion = lib.mkDefault cfg.homeManagerStateVersion;
 
     activation.linkSystemd =
       let
@@ -1349,7 +1452,7 @@ in
   };
   xdg = {
     portal = {
-      enable = prefs.enableHomeManagerXdgPortal;
+      enable = cfg.enableHomeManagerXdgPortal;
       config.common.default = "*";
       configPackages = [ pkgs.xdg-desktop-portal-wlr ];
       extraPortals = [ pkgs.xdg-desktop-portal-wlr ];
@@ -1367,5 +1470,6 @@ in
         };
       };
     };
+  };
   };
 }

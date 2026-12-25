@@ -5,6 +5,7 @@
   options,
   inputs,
   hostname,
+  system ? "x86_64-linux",
   ...
 }:
 
@@ -154,7 +155,7 @@ in
 
     nixosSystem = lib.mkOption {
       type = lib.types.str;
-      default = "x86_64-linux";
+      default = system;
       description = "Target NixOS platform tuple (e.g. x86_64-linux, aarch64-linux).";
     };
 
