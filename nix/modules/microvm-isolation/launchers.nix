@@ -32,56 +32,335 @@ let
     done
   '';
 
-  vmBrowser = pkgs.writeShellApplication {
-    name = "vm-browser";
-    runtimeInputs = with pkgs; [
-      systemd
-      openssh
-      waypipe
-      netcat
-      coreutils
-    ];
-    text = ''
-      ${mkEnsureVmSnippet "browser" cfg.vms.browser.ip}
-      if [ "$#" -eq 0 ]; then
-        set -- firefox-devedition
-      fi
-      # Use direct AF_VSOCK with --compress none instead of `waypipe -c lz4 ssh`:
-      # eliminates OpenSSH encryption, TCP/TAP framing, and pointless LZ4 CPU burn
-      # on incompressible video frames (~2x higher FPS, drastically lower fan/CPU load).
-      # --secctx attaches a Wayland security-context-v1 sandbox (supported by Sway 1.12+).
-      port=$(shuf -i 20000-60000 -n 1)
-      waypipe --vsock -s "$port" --compress none --secctx microvm-browser --title-prefix "[browser] " client &
-      wp_pid=$!
-      cleanup() {
-        kill "$wp_pid" 2>/dev/null || true
-        wait "$wp_pid" 2>/dev/null || true
-      }
-      trap cleanup EXIT INT TERM
-      sleep 0.2
-      remote_cmd=$(printf '%q ' "$@")
-      ssh ${sshOpts} user@${cfg.vms.browser.ip} "exec waypipe --vsock -s 2:$port --compress none server -- $remote_cmd"
-    '';
-  };
+  # General Waypipe-over-VSOCK GUI launcher for any GPU-enabled MicroVM.
+  # - Uses direct uncompressed AF_VSOCK (`--vsock --compress none`) to avoid OpenSSH
+  #   encryption, TCP/TAP framing, and LZ4 CPU overhead on video frames.
+  # - Attaches Sway/Wayland security-context-v1 (`--secctx`) isolation.
+  # - When `defaultCommand` is set, invoking with no arguments runs `defaultCommand`;
+  #   otherwise a command must be supplied on the command line (e.g. `vm-aidev-gui <cmd>`).
+  mkVmGuiLauncher =
+    {
+      name,
+      vmName,
+      user,
+      ip ? cfg.vms.${vmName}.ip,
+      defaultCommand ? null,
+      titlePrefix ? "[${vmName}] ",
+      secctx ? "microvm-${vmName}",
+    }:
+    pkgs.writeShellApplication {
+      inherit name;
+      runtimeInputs = with pkgs; [
+        systemd
+        openssh
+        waypipe
+        netcat
+        coreutils
+      ];
+      text = ''
+        ${
+          if defaultCommand == null then
+            ''
+              if [ "$#" -eq 0 ]; then
+                echo "Usage: ${name} <command> [args...]" >&2
+                exit 1
+              fi
+            ''
+          else
+            ''
+              if [ "$#" -eq 0 ]; then
+                set -- ${lib.escapeShellArgs (lib.toList defaultCommand)}
+              fi
+            ''
+        }
+        ${mkEnsureVmSnippet vmName ip}
+        port=$(shuf -i 20000-60000 -n 1)
+        waypipe --vsock -s "$port" --compress none --secctx ${lib.escapeShellArg secctx} --title-prefix ${lib.escapeShellArg titlePrefix} client &
+        wp_pid=$!
+        cleanup() {
+          kill "$wp_pid" 2>/dev/null || true
+          wait "$wp_pid" 2>/dev/null || true
+        }
+        trap cleanup EXIT INT TERM
+        sleep 0.2
+        remote_cmd=$(printf '%q ' "$@")
+        ssh ${sshOpts} ${user}@${ip} "exec waypipe --vsock -s 2:$port --compress none server -- $remote_cmd"
+      '';
+    };
 
-  # Desktop entry derived from firefox-devedition's .desktop file so launchers
-  # (rofi, desktop menus, xdg-open) can launch vm-browser directly.
-  vmBrowserDesktop =
-    pkgs.runCommand "vm-browser-desktop"
+  # General desktop-entry wrapper for any package whose GUI app runs inside a MicroVM.
+  # Adapts an upstream `.desktop` file from `pkg/share/applications/` so that:
+  # - Every `Exec=` line (main entry + all `[Desktop Action ...]` sections) runs via `launcher`.
+  # - `TryExec=` is rewritten to `launcher` so host launchers never hide VM-only apps.
+  # - `Name=` (and localized `Name[...]=`) in `[Desktop Entry]` clearly labels the MicroVM.
+  # - `Keywords=` merges MicroVM search terms and list keys are normalized with trailing `;`.
+  # - Icons from `pkg/share/icons` are symlinked under a non-colliding `${desktopId}` name so
+  #   apps not installed bare-metal on the host (e.g. chromium, zotero) still render icons.
+  mkVmDesktopEntry =
+    {
+      pkg,
+      desktopId,
+      launcher,
+      vmName,
+      desktopFile ? null,
+      desktopName ? null,
+      nameSuffix ? " (MicroVM)",
+      extraKeywords ? [ ],
+    }:
+    let
+      launcherBin = lib.getExe launcher;
+      allKeywords = lib.unique (
+        [
+          desktopId
+          vmName
+          "microvm"
+          "isolated"
+          "sandbox"
+        ]
+        ++ extraKeywords
+      );
+    in
+    pkgs.runCommand "${desktopId}-desktop"
       {
-        nativeBuildInputs = [ pkgs.desktop-file-utils ];
+        nativeBuildInputs = [
+          pkgs.python3
+          pkgs.desktop-file-utils
+        ];
+        env = {
+          SRC_PKG = "${pkg}";
+          DESKTOP_ID = desktopId;
+          DESKTOP_FILE = if desktopFile == null then "" else desktopFile;
+          LAUNCHER_BIN = launcherBin;
+          DESKTOP_NAME = if desktopName == null then "" else desktopName;
+          NAME_SUFFIX = nameSuffix;
+          EXTRA_KEYWORDS = lib.concatStringsSep ";" allKeywords;
+        };
       }
       ''
-        install -d "$out/share/applications"
-        sed \
-          -e 's|^Name=Firefox Developer Edition$|Name=VM Browser (Firefox Developer Edition)|' \
-          -e 's|^Exec=firefox-devedition|Exec=${lib.getExe vmBrowser} firefox-devedition|' \
-          -e 's|^\(Actions\|Categories\|MimeType\)=\(.*[^;]\)$|\1=\2;|' \
-          -e '/^StartupWMClass=/a Keywords=vm-browser;microvm;browser;firefox;isolated;sandbox;' \
-          "${pkgs.firefox-devedition}/share/applications/firefox-devedition.desktop" \
-          > "$out/share/applications/vm-browser.desktop"
-        desktop-file-validate "$out/share/applications/vm-browser.desktop"
+        python3 - <<'PY'
+        import os
+        import pathlib
+        import re
+
+        src_pkg = pathlib.Path(os.environ["SRC_PKG"])
+        desktop_id = os.environ["DESKTOP_ID"]
+        desktop_file = os.environ["DESKTOP_FILE"]
+        launcher_bin = os.environ["LAUNCHER_BIN"]
+        desktop_name = os.environ["DESKTOP_NAME"]
+        name_suffix = os.environ["NAME_SUFFIX"]
+        extra_keywords = [k for k in os.environ["EXTRA_KEYWORDS"].split(";") if k]
+        out_dir = pathlib.Path(os.environ["out"])
+
+        apps_dir = src_pkg / "share" / "applications"
+        if desktop_file:
+            src_desktop = apps_dir / desktop_file
+            if not src_desktop.is_file():
+                raise SystemExit(f"Desktop file not found: {src_desktop}")
+        else:
+            candidates = sorted(apps_dir.glob("*.desktop"))
+            if not candidates:
+                raise SystemExit(f"No .desktop files found in {apps_dir}")
+            src_desktop = candidates[0]
+
+        lines = src_desktop.read_text(encoding="utf-8").splitlines()
+
+        # Detect original Icon= in [Desktop Entry] so we can expose matching package icons
+        # under a non-colliding `${desktopId}` name.
+        orig_icon = None
+        section = None
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                section = stripped
+            elif section == "[Desktop Entry]" and line.startswith("Icon="):
+                orig_icon = line.split("=", 1)[1].strip()
+                break
+
+        installed_icon = False
+        if orig_icon and "/" not in orig_icon:
+            icons_root = src_pkg / "share" / "icons"
+            if icons_root.exists():
+                for dirpath, _, filenames in os.walk(icons_root, followlinks=True):
+                    for fname in filenames:
+                        stem, ext = os.path.splitext(fname)
+                        if stem == orig_icon and ext in (".png", ".svg", ".xpm"):
+                            rel_dir = pathlib.Path(dirpath).relative_to(icons_root)
+                            target_dir = out_dir / "share" / "icons" / rel_dir
+                            target_dir.mkdir(parents=True, exist_ok=True)
+                            link_path = target_dir / f"{desktop_id}{ext}"
+                            if not link_path.exists():
+                                link_path.symlink_to(pathlib.Path(dirpath) / fname)
+                            installed_icon = True
+
+        store_bin_re = re.compile(r'^"?/nix/store/[^/\s]+/bin/([^/\s"]+)"?(.*)$')
+
+        def rewrite_exec(val: str) -> str:
+            val = val.strip()
+            m = store_bin_re.match(val)
+            if m:
+                val = f"{m.group(1)}{m.group(2)}"
+            return f"{launcher_bin} {val}"
+
+        def merge_list(existing: str, additions: list[str]) -> str:
+            items = [x for x in existing.split(";") if x]
+            for item in additions:
+                if item not in items:
+                    items.append(item)
+            return ";".join(items) + ";"
+
+        out_lines = []
+        section = None
+        has_keywords = False
+        list_keys = {"Actions", "Categories", "MimeType", "Keywords"}
+
+        def flush_desktop_entry_tail():
+            global has_keywords
+            if section == "[Desktop Entry]" and not has_keywords and extra_keywords:
+                out_lines.append("Keywords=" + ";".join(extra_keywords) + ";")
+                has_keywords = True
+
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                flush_desktop_entry_tail()
+                section = stripped
+                out_lines.append(line)
+                continue
+
+            if not stripped or stripped.startswith("#") or "=" not in line:
+                out_lines.append(line)
+                continue
+
+            key, val = line.split("=", 1)
+
+            if key == "Exec":
+                out_lines.append(f"Exec={rewrite_exec(val)}")
+                continue
+
+            if section == "[Desktop Entry]":
+                if key == "TryExec":
+                    out_lines.append(f"TryExec={launcher_bin}")
+                    continue
+                if key == "Name":
+                    new_name = desktop_name if desktop_name else f"{val}{name_suffix}"
+                    out_lines.append(f"Name={new_name}")
+                    continue
+                if key.startswith("Name[") and key.endswith("]"):
+                    new_name = desktop_name if desktop_name else f"{val}{name_suffix}"
+                    out_lines.append(f"{key}={new_name}")
+                    continue
+                if key == "Icon" and installed_icon:
+                    out_lines.append(f"Icon={desktop_id}")
+                    continue
+                if key == "Keywords":
+                    out_lines.append(f"Keywords={merge_list(val, extra_keywords)}")
+                    has_keywords = True
+                    continue
+                if key in list_keys and val and not val.endswith(";"):
+                    out_lines.append(f"{key}={val};")
+                    continue
+
+            out_lines.append(line)
+
+        flush_desktop_entry_tail()
+
+        out_apps = out_dir / "share" / "applications"
+        out_apps.mkdir(parents=True, exist_ok=True)
+        out_desktop = out_apps / f"{desktop_id}.desktop"
+        out_desktop.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        PY
+
+        desktop-file-validate "$out/share/applications/${desktopId}.desktop"
       '';
+
+  # Convenience wrapper combining a GUI MicroVM launcher (optional per-app CLI) and
+  # a host `.desktop` entry for any package (e.g. firefox-devedition, chromium, zotero).
+  mkVmApp =
+    {
+      pkg,
+      desktopId,
+      vmName,
+      user ? if vmName == "aidev" then "dev" else "user",
+      launcher ? null,
+      binName ? null,
+      defaultCommand ? null,
+      desktopFile ? null,
+      desktopName ? null,
+      nameSuffix ? " (MicroVM)",
+      extraKeywords ? [ ],
+    }:
+    let
+      resolvedLauncher =
+        if launcher != null then
+          launcher
+        else if binName != null then
+          mkVmGuiLauncher {
+            name = binName;
+            inherit vmName user defaultCommand;
+          }
+        else if vmName == "browser" then
+          vmBrowser
+        else if vmName == "aidev" then
+          vmAidevGui
+        else
+          mkVmGuiLauncher {
+            name = "vm-${vmName}-gui";
+            inherit vmName user defaultCommand;
+          };
+      desktop = mkVmDesktopEntry {
+        inherit
+          pkg
+          desktopId
+          vmName
+          desktopFile
+          desktopName
+          nameSuffix
+          extraKeywords
+          ;
+        launcher = resolvedLauncher;
+      };
+    in
+    lib.optional (binName != null && launcher == null) resolvedLauncher ++ [ desktop ];
+
+  vmBrowser = mkVmGuiLauncher {
+    name = "vm-browser";
+    vmName = "browser";
+    user = "user";
+    defaultCommand = "firefox-devedition";
+  };
+
+  # Wrapped desktop entries (and optional CLI shims) for GUI apps running in the browser MicroVM.
+  # Additional apps (e.g. zotero) can be added here with a single `mkVmApp` call once installed in the VM.
+  browserVmApps = lib.concatLists [
+    (mkVmApp {
+      pkg = pkgs.firefox-devedition;
+      desktopId = "vm-browser";
+      vmName = "browser";
+      launcher = vmBrowser;
+      desktopFile = "firefox-devedition.desktop";
+      desktopName = "VM Browser (Firefox Developer Edition)";
+      extraKeywords = [
+        "vm-browser"
+        "browser"
+        "firefox"
+      ];
+    })
+    (mkVmApp {
+      pkg = pkgs.chromium;
+      desktopId = "vm-chromium";
+      vmName = "browser";
+      binName = "vm-chromium";
+      defaultCommand = "chromium";
+      desktopFile = "chromium-browser.desktop";
+      desktopName = "VM Chromium";
+      extraKeywords = [
+        "vm-chromium"
+        "browser"
+        "chromium"
+        "chrome"
+      ];
+    })
+  ];
 
   vmAidev = pkgs.writeShellApplication {
     name = "vm-aidev";
@@ -101,33 +380,10 @@ let
     '';
   };
 
-  vmAidevGui = pkgs.writeShellApplication {
+  vmAidevGui = mkVmGuiLauncher {
     name = "vm-aidev-gui";
-    runtimeInputs = with pkgs; [
-      systemd
-      openssh
-      waypipe
-      netcat
-      coreutils
-    ];
-    text = ''
-      if [ "$#" -eq 0 ]; then
-        echo "Usage: vm-aidev-gui <command> [args...]" >&2
-        exit 1
-      fi
-      ${mkEnsureVmSnippet "aidev" cfg.vms.aidev.ip}
-      port=$(shuf -i 20000-60000 -n 1)
-      waypipe --vsock -s "$port" --compress none --secctx microvm-aidev --title-prefix "[aidev] " client &
-      wp_pid=$!
-      cleanup() {
-        kill "$wp_pid" 2>/dev/null || true
-        wait "$wp_pid" 2>/dev/null || true
-      }
-      trap cleanup EXIT INT TERM
-      sleep 0.2
-      remote_cmd=$(printf '%q ' "$@")
-      ssh ${sshOpts} dev@${cfg.vms.aidev.ip} "exec waypipe --vsock -s 2:$port --compress none server -- $remote_cmd"
-    '';
+    vmName = "aidev";
+    user = "dev";
   };
 
   vmCtl =
@@ -377,10 +633,7 @@ in
         vmStatus
       ]
       ++ lib.optional (cfg.wgProxy.enable && cfg.vms.netproxy.enable) vmProxy
-      ++ lib.optionals cfg.vms.browser.enable [
-        vmBrowser
-        vmBrowserDesktop
-      ]
+      ++ lib.optionals cfg.vms.browser.enable ([ vmBrowser ] ++ browserVmApps)
       ++ lib.optionals cfg.vms.aidev.enable [
         vmAidev
         vmAidevGui
