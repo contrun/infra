@@ -14,6 +14,7 @@ let
 
   mkVmOption =
     {
+      name,
       description,
       defaultAutostart ? false,
       defaultVcpu,
@@ -23,6 +24,11 @@ let
       defaultProxyOnly ? false,
     }:
     {
+      name = lib.mkOption {
+        type = lib.types.string;
+        default = name;
+        description = "Name of the MicroVM.";
+      };
       enable = lib.mkOption {
         type = lib.types.bool;
         default = true;
@@ -164,6 +170,7 @@ in
     vms = {
       netproxy =
         (mkVmOption {
+          name = "netproxy";
           description = "netproxy (sing-box TUN + WireGuard proxy gateway)";
           defaultAutostart = true;
           defaultVcpu = 2;
@@ -185,6 +192,7 @@ in
           };
         };
       fileshare = mkVmOption {
+        name = "fileshare";
         description = "fileshare (Samba SMB3 / vsftpd isolation)";
         defaultAutostart = false;
         defaultVcpu = 2;
@@ -193,6 +201,7 @@ in
         defaultUseProxy = false;
       };
       browser = mkVmOption {
+        name = "browser";
         description = "browser (untrusted web browsing via waypipe)";
         defaultAutostart = false;
         defaultVcpu = 6;
@@ -201,6 +210,7 @@ in
         defaultUseProxy = true;
       };
       aidev = mkVmOption {
+        name = "aidev";
         description = "aidev (AI coding agents & untrusted repo isolation)";
         defaultAutostart = false;
         defaultVcpu = 6;

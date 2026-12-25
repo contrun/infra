@@ -28,12 +28,8 @@ let
   wgKeyDir = wgCfg.keyDir or "/var/lib/microvms-wg";
   sshKeyDir = isolationCfg.sshKeyDir or "/run/microvm-ssh";
 
-  vmOpt =
-    name: field: default:
-    (vmsCfg.${name} or { }).${field} or default;
-
-  netproxyIp = vmOpt "netproxy" "ip" "${subnet}.11";
-  netproxyWgIp = vmOpt "netproxy" "wgIp" "${wgSubnet}.1";
+  netproxyIp = vmsCfg.netproxy.ip;
+  netproxyWgIp = vmsCfg.netproxy.wgIp;
   dnsServers = [
     "1.1.1.1"
     "9.9.9.9"
@@ -246,9 +242,9 @@ in
   #    - When sing-box is running (with TUN), captures all forwarded traffic transparently.
   #    - When sing-box is stopped, NAT-forwards wg-proxy traffic directly to the internet.
   # ---------------------------------------------------------------------------
-  netproxy = {
+  netproxy = let cfg = vmsCfg.netproxy; in {
     inherit pkgs;
-    autostart = vmOpt "netproxy" "autostart" true;
+    inherit (cfg) autostart;
 
     config = lib.mkMerge [
       (mkBaseGuest {
@@ -256,8 +252,7 @@ in
         ip = netproxyIp;
         mac = "02:00:00:17:70:11";
         cid = 11;
-        vcpu = vmOpt "netproxy" "vcpu" 2;
-        mem = vmOpt "netproxy" "mem" 1024;
+        inherit (cfg) vcpu mem;
         extraShares = [
           {
             proto = "virtiofs";
@@ -400,7 +395,7 @@ in
           ];
           wants = [ "network-online.target" ];
           wantedBy = lib.mkForce (
-            lib.optional (vmOpt "netproxy" "enableTunProxy" true) "multi-user.target"
+            lib.optional (cfg.enableTunProxy) "multi-user.target"
           );
           unitConfig.ConditionPathExists = "/etc/sing-box/config.json";
           serviceConfig = {
@@ -430,18 +425,16 @@ in
   #    Replaces bare-metal Samba/NFS/vsftpd on host. On-demand (autostart=false)
   #    and serves ONLY a dedicated shared directory (never /home/e).
   # ---------------------------------------------------------------------------
-  fileshare = {
+  fileshare = let cfg = vmsCfg.fileshare; in {
     inherit pkgs;
-    autostart = vmOpt "fileshare" "autostart" false;
+    inherit (cfg) autostart;
 
     config = lib.mkMerge [
       (mkBaseGuest {
         name = "fileshare";
-        ip = vmOpt "fileshare" "ip" "${subnet}.10";
+        inherit (cfg) ip vcpu mem;
         mac = "02:00:00:17:70:10";
         cid = 10;
-        vcpu = vmOpt "fileshare" "vcpu" 2;
-        mem = vmOpt "fileshare" "mem" 1024;
         extraShares = [
           {
             proto = "virtiofs";
@@ -462,8 +455,8 @@ in
       })
       (mkWgProxyClient {
         name = "fileshare";
-        wgIp = vmOpt "fileshare" "wgIp" "${wgSubnet}.10";
-        autoStart = vmOpt "fileshare" "useProxy" false;
+        inherit (cfg) wgIp;
+        autoStart = cfg.useProxy;
       })
       {
         users.users.share = {
@@ -525,18 +518,16 @@ in
   #    Only ~/Downloads/browser-vm is shared for explicit file exchange.
   #    Proxy routing controlled transparently at L3 via wg-proxy (`vm-proxy on|off browser`).
   # ---------------------------------------------------------------------------
-  browser = {
+  browser = let cfg = vmsCfg.browser; in {
     inherit pkgs;
-    autostart = vmOpt "browser" "autostart" false;
+    inherit (cfg) autostart;
 
     config = lib.mkMerge [
       (mkBaseGuest {
         name = "browser";
-        ip = vmOpt "browser" "ip" "${subnet}.20";
+        inherit (cfg) ip vcpu mem;
         mac = "02:00:00:17:70:20";
         cid = 20;
-        vcpu = vmOpt "browser" "vcpu" 6;
-        mem = vmOpt "browser" "mem" 6144;
         hypervisor = "qemu";
         enableGpu = true;
         gpuHostmem = "2G";
@@ -560,8 +551,8 @@ in
       })
       (mkWgProxyClient {
         name = "browser";
-        wgIp = vmOpt "browser" "wgIp" "${wgSubnet}.20";
-        autoStart = vmOpt "browser" "useProxy" true;
+        inherit (cfg) wgIp;
+        autoStart = cfg.useProxy;
       })
       {
         users.users.user = {
@@ -633,18 +624,16 @@ in
   #    Only ~/Workspace/sandbox is mounted at /workspace.
   #    Proxy routing controlled transparently at L3 via wg-proxy (`vm-proxy on|off aidev`).
   # ---------------------------------------------------------------------------
-  aidev = {
+  aidev = let cfg = vmsCfg.aidev; in {
     inherit pkgs;
-    autostart = vmOpt "aidev" "autostart" false;
+    inherit (cfg) autostart;
 
     config = lib.mkMerge [
       (mkBaseGuest {
         name = "aidev";
-        ip = vmOpt "aidev" "ip" "${subnet}.30";
+        inherit (cfg) ip vcpu mem;
         mac = "02:00:00:17:70:30";
         cid = 30;
-        vcpu = vmOpt "aidev" "vcpu" 6;
-        mem = vmOpt "aidev" "mem" 8192;
         hypervisor = "qemu";
         enableGpu = true;
         gpuHostmem = "1G";
@@ -674,8 +663,8 @@ in
       })
       (mkWgProxyClient {
         name = "aidev";
-        wgIp = vmOpt "aidev" "wgIp" "${wgSubnet}.30";
-        autoStart = vmOpt "aidev" "useProxy" true;
+        inherit (cfg) wgIp;
+        autoStart = cfg.useProxy;
       })
       {
         microvm = {
