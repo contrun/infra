@@ -229,76 +229,81 @@ in
     };
   };
 
-  config = {
-    # Only activate the microvm host service when microvmIsolation is enabled
-    # (so non-microvm hosts remain unaffected even though the host module is imported).
-    microvm.host.enable = lib.mkDefault cfg.enable;
+  config = lib.mkMerge [
+    {
+      # Only activate the microvm host service when microvmIsolation is enabled
+      # (so non-microvm hosts remain unaffected even though the host module is imported).
+      microvm.host.enable = lib.mkDefault cfg.enable;
 
-    # Validate VM dependency graph, uniqueness, and WireGuard server topology at build time.
-    assertions = lib.optionals cfg.enable (
-      [
-        {
-          assertion = builtins.length wgServerVms <= 1;
-          message = "prefs.microvmIsolation.vms: at most one enabled MicroVM may set wgRole = \"server\" (found: ${lib.concatMapStringsSep ", " (vm: vm.name) wgServerVms}).";
-        }
-        (assertUnique "ip")
-        (assertUnique "wgIp")
-        (assertUnique "cid")
-        (assertUnique "mac")
-      ]
-      ++ lib.concatMap (
-        vm:
+      # Validate VM dependency graph, uniqueness, and WireGuard server topology at build time.
+      assertions = lib.optionals cfg.enable (
         [
           {
-            assertion = !(hasCycleFrom [ ] vm.name);
-            message = "prefs.microvmIsolation.vms.${vm.name}: cyclic dependency detected in dependsOn (${lib.concatStringsSep ", " vm.dependsOn}).";
+            assertion = builtins.length wgServerVms <= 1;
+            message = "prefs.microvmIsolation.vms: at most one enabled MicroVM may set wgRole = \"server\" (found: ${lib.concatMapStringsSep ", " (vm: vm.name) wgServerVms}).";
           }
+          (assertUnique "ip")
+          (assertUnique "wgIp")
+          (assertUnique "cid")
+          (assertUnique "mac")
         ]
-        ++ map (dep: {
-          assertion = (cfg.vms ? ${dep}) && cfg.vms.${dep}.enable;
-          message = "prefs.microvmIsolation.vms.${vm.name} depends on MicroVM '${dep}', which is missing or disabled. Either enable '${dep}', remove '${dep}' from dependsOn (e.g. set useProxy = false), or disable '${vm.name}'.";
-        }) vm.dependsOn
-      ) enabledVms
-    );
+        ++ lib.concatMap (
+          vm:
+          [
+            {
+              assertion = !(hasCycleFrom [ ] vm.name);
+              message = "prefs.microvmIsolation.vms.${vm.name}: cyclic dependency detected in dependsOn (${lib.concatStringsSep ", " vm.dependsOn}).";
+            }
+          ]
+          ++ map (dep: {
+            assertion = (cfg.vms ? ${dep}) && cfg.vms.${dep}.enable;
+            message = "prefs.microvmIsolation.vms.${vm.name} depends on MicroVM '${dep}', which is missing or disabled. Either enable '${dep}', remove '${dep}' from dependsOn (e.g. set useProxy = false), or disable '${vm.name}'.";
+          }) vm.dependsOn
+        ) enabledVms
+      );
+
+      # Per-VM host systemd service integration:
+      # - Orders every VM after its `dependsOn` dependencies (wants + after: starting a VM
+      #   automatically starts its dependencies first, while restarting a dependency like
+      #   netproxy won't tear down running desktop VMs).
+      # - Provisions writable Mesa shader caches for GPU-enabled VMs.
+      systemd.services = lib.mkIf cfg.enable (
+        builtins.listToAttrs (
+          map (
+            vm:
+            let
+              depUnits = map (dep: "microvm@${dep}.service") vm.dependsOn;
+            in
+            {
+              name = "microvm@${vm.name}";
+              value =
+                lib.optionalAttrs (depUnits != [ ]) {
+                  wants = depUnits;
+                  after = depUnits;
+                }
+                // lib.optionalAttrs vm.gpu {
+                  serviceConfig = {
+                    CacheDirectory = "microvm-${vm.name}";
+                    Environment = [
+                      "XDG_CACHE_HOME=/var/cache/microvm-${vm.name}"
+                      "MESA_SHADER_CACHE_DIR=/var/cache/microvm-${vm.name}/mesa"
+                    ];
+                  };
+                };
+            }
+          ) (builtins.filter (vm: vm.gpu || vm.dependsOn != [ ]) enabledVms)
+        )
+      );
+    }
 
     # Allow the host `microvm` user (running QEMU egl-headless / virglrenderer / Venus)
-    # to access host DRM render nodes (/dev/dri/renderD128).
-    users.users.microvm.extraGroups = lib.mkIf (cfg.enable && builtins.any (vm: vm.gpu) enabledVms) [
-      "render"
-      "video"
-    ];
-
-    # Per-VM host systemd service integration:
-    # - Orders every VM after its `dependsOn` dependencies (wants + after: starting a VM
-    #   automatically starts its dependencies first, while restarting a dependency like
-    #   netproxy won't tear down running desktop VMs).
-    # - Provisions writable Mesa shader caches for GPU-enabled VMs.
-    systemd.services = lib.mkIf cfg.enable (
-      builtins.listToAttrs (
-        map (
-          vm:
-          let
-            depUnits = map (dep: "microvm@${dep}.service") vm.dependsOn;
-          in
-          {
-            name = "microvm@${vm.name}";
-            value =
-              lib.optionalAttrs (depUnits != [ ]) {
-                wants = depUnits;
-                after = depUnits;
-              }
-              // lib.optionalAttrs vm.gpu {
-                serviceConfig = {
-                  CacheDirectory = "microvm-${vm.name}";
-                  Environment = [
-                    "XDG_CACHE_HOME=/var/cache/microvm-${vm.name}"
-                    "MESA_SHADER_CACHE_DIR=/var/cache/microvm-${vm.name}/mesa"
-                  ];
-                };
-              };
-          }
-        ) (builtins.filter (vm: vm.gpu || vm.dependsOn != [ ]) enabledVms)
-      )
-    );
-  };
+    # to access host DRM render nodes (/dev/dri/renderD128). Guarded at the top level so
+    # non-microvm hosts never materialize an empty `users.users.microvm` entry.
+    (lib.mkIf (cfg.enable && builtins.any (vm: vm.gpu) enabledVms) {
+      users.users.microvm.extraGroups = [
+        "render"
+        "video"
+      ];
+    })
+  ];
 }

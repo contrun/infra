@@ -7,9 +7,8 @@
   ...
 }@args:
 let
-  prefsAttr = import ./prefs.nix args;
+  prefsAttr = import ../prefs.nix args;
   prefs = prefsAttr.all;
-  stable = pkgs.stable;
   impure = {
     mitmproxyCAFile = "${prefs.home}/.mitmproxy/mitmproxy-ca.pem";
     sslhConfigFile = "${prefs.home}/.config/sslh/sslh.conf";

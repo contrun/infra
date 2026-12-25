@@ -156,7 +156,7 @@
         };
       };
 
-      services.openssh.extraConfig = ''
+      services.openssh.extraConfig = lib.mkBefore ''
         HostKeyAgent ${cfg.hostSocket}
         HostKey /etc/ssh/ssh_tpm_host_ecdsa_key.pub
         HostKey /etc/ssh/ssh_tpm_host_rsa_key.pub
