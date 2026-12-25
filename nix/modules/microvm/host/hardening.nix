@@ -64,19 +64,20 @@ in
           checkReversePath = "loose";
           filterForward = true;
 
-          # Keep Tailscale mesh access working; do NOT trust microbr0 (VMs cannot initiate
-          # connections to the host).
-          trustedInterfaces = [ "tailscale0" ];
+          # Keep Tailscale mesh access working when bare-metal tailscaled is enabled;
+          # do NOT trust microbr0 (VMs cannot initiate connections to the host).
+          trustedInterfaces = lib.optional config.services.tailscale.enable "tailscale0";
 
           # Only open minimal host ports needed for laptop UX.
           allowedTCPPorts = [
             22000 # Syncthing
           ];
-          allowedUDPPorts = [
-            config.services.tailscale.port
-            22000 # Syncthing QUIC
-            21027 # Syncthing discovery
-          ];
+          allowedUDPPorts =
+            lib.optional config.services.tailscale.enable config.services.tailscale.port
+            ++ [
+              22000 # Syncthing QUIC
+              21027 # Syncthing discovery
+            ];
           allowedTCPPortRanges = [
             {
               from = 1714;

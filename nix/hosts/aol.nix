@@ -15,6 +15,8 @@
     enableWireguard = false;
     enableContainerWired = false;
     enableFallbackAccount = true;
+    # Moved into isolated `tailscale` MicroVM (host routes 100.64.0.0/10 + MagicDNS through it).
+    enableTailScale = false;
   };
   prefs.machine.type = "laptop";
   prefs.nvidia = {
@@ -25,6 +27,10 @@
   };
   prefs.microvmIsolation = {
     enable = true;
+    tailscale.dnsDomains = [
+      "hoki-harmonic.ts.net"
+      "~ts.net"
+    ];
   };
   prefs.ssh = {
     enableTpmAgent = true;
