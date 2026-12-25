@@ -563,8 +563,8 @@ in
           IdentitiesOnly yes
           ForwardAgent no
           ForwardX11 no
-          StrictHostKeyChecking accept-new
-          UserKnownHostsFile ~/.local/state/microvm-known-hosts
+          StrictHostKeyChecking no
+          UserKnownHostsFile /dev/null
           ConnectTimeout 5
           ServerAliveInterval 30
       '';
