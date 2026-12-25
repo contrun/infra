@@ -104,41 +104,6 @@ let
 
   commonConfiguration = import (getNixConfig "common.nix");
 
-  microvmHostConfiguration =
-    {
-      lib,
-      inputs,
-      ...
-    }:
-    let
-      legacyMicrovmsFile = getNixConfig "microvms.nix";
-    in
-    lib.optionalAttrs prefs.enableMicrovmHost {
-      imports = [ inputs.microvm.nixosModules.host ];
-      microvm = lib.optionalAttrs (builtins.pathExists legacyMicrovmsFile) (
-        let
-          allVms = import legacyMicrovmsFile {
-            inherit (inputs) microvm self;
-            inherit system nixpkgs;
-          };
-        in
-        {
-          vms = lib.filterAttrs (name: vm: prefs.enabledMicroVmGuests ? "${name}") allVms;
-        }
-      );
-    };
-
-  microvmGuestConfiguration =
-    {
-      lib,
-      inputs,
-      ...
-    }:
-    lib.optionalAttrs prefs.enableMicrovmGuest {
-      imports = [ inputs.microvm.nixosModules.microvm ];
-      microvm = prefs.microvmGuestConfig;
-    };
-
   sopsConfiguration =
     {
       lib,
@@ -330,8 +295,6 @@ in
       inputs.nixpkgs.nixosModules.notDetected
       inputs.sops-nix.nixosModules.sops
       sopsConfiguration
-      microvmHostConfiguration
-      microvmGuestConfiguration
       inputs.home-manager.nixosModules.home-manager
       miscConfiguration
       (vmConfiguration hostname)

@@ -221,26 +221,15 @@ let
     enableSystemdNetworkd = true;
     efiCanTouchEfiVariables = true;
     isRaspberryPi = false;
-    networkController = if self.enableMicrovmGuest then "wpa_supplicant" else "iwd";
+    networkController = "iwd";
     enableSupplicant = self.networkController == "wpa_supplicant";
     enableWireless = self.enableSupplicant;
     enableIwd = self.networkController == "iwd";
     enableBumblebee = false;
     enableMediaKeys = true;
-    # TODO: failed to build on microvm guest
-    # error: access to canonical path '/nix/store/lz5pb4y9z79lc65asdx6j0wiicm3p12q-binutils-wrapper-2.35.2/nix-support/dynamic-linker' is forbidden in restricted mode
-    enableNixLd = !self.enableMicrovmGuest;
-    # TODO: enable microvm host failed with
-    #    Failed assertions:
-    #    - The security.wrappers.qemu-bridge-helper wrapper is not valid:
-    #        setuid/setgid and capabilities are mutually exclusive.
-    enableMicrovmHost = false;
-    enableMicrovmGuest = false;
-    microvmHostConfig = { };
-    microvmGuestConfig = { };
-    enabledMicroVmGuests = { };
+    enableNixLd = true;
     # cannot enable X11 forwarding without setting xauth location
-    enableSshX11Forwarding = !self.isMinimalSystem && !self.enableMicrovmGuest;
+    enableSshX11Forwarding = !self.isMinimalSystem;
     enableSshPortForwarding = true;
     dnsServers = [
       "1.0.0.1"
@@ -576,32 +565,6 @@ let
       else if hostname == "dvm" then
         {
           isMinimalSystem = true;
-          enableMicrovmGuest = true;
-          microvmGuestConfig = {
-            volumes = [
-              {
-                mountPoint = "/var";
-                image = "var.img";
-                size = 10 * 1024;
-              }
-            ];
-            shares = [
-              {
-                # use "virtiofs" for MicroVMs that are started by systemd
-                proto = "9p";
-                tag = "ro-store";
-                # a host's /nix/store will be picked up so that the
-                # size of the /dev/vda can be reduced.
-                source = "/nix/store";
-                mountPoint = "/nix/.ro-store";
-              }
-            ];
-            socket = "control.socket";
-            # relevant for delarative MicroVM management
-            hypervisor = "qemu";
-            vcpu = 4;
-            mem = 4 * 1024;
-          };
         }
       else if hostname == "dqe" then
         {
@@ -780,10 +743,6 @@ let
           enableWireguard = false;
           enableContainerWired = false;
           enableFallbackAccount = true;
-          enableMicrovmHost = true;
-          enabledMicroVmGuests = {
-            # graphics = { };
-          };
           enableHomeManagerUnison = true;
           enableHomeManagerRcloneBisync = true;
           enableHomeManagerRcloneSync = true;

@@ -2,7 +2,6 @@
   config,
   inputs,
   lib,
-  prefs,
   ...
 }:
 
@@ -73,10 +72,7 @@ let
           default =
             let
               octetHex =
-                if config.hostOctet < 100 then
-                  lib.fixedWidthString 2 "0" (toString config.hostOctet)
-                else
-                  lib.toLower (lib.fixedWidthString 2 "0" (lib.toHexString config.hostOctet));
+                lib.toLower (lib.fixedWidthString 2 "0" (lib.toHexString config.hostOctet));
             in
             "02:00:00:17:70:${octetHex}";
           description = "Deterministic locally-administered MAC address on microbr0.";
@@ -150,7 +146,7 @@ let
     };
 in
 {
-  imports = lib.optional (!(prefs.enableMicrovmHost or false)) inputs.microvm.nixosModules.host;
+  imports = [ inputs.microvm.nixosModules.host ];
 
   options.prefs.microvmIsolation = {
     enable = lib.mkEnableOption "host hardening and compartmentalized MicroVM isolation";
@@ -234,9 +230,9 @@ in
   };
 
   config = {
-    # Only activate the microvm host service when either legacy prefs.enableMicrovmHost
-    # or this NixOS module is enabled (so non-microvm hosts remain unaffected).
-    microvm.host.enable = lib.mkDefault ((prefs.enableMicrovmHost or false) || cfg.enable);
+    # Only activate the microvm host service when microvmIsolation is enabled
+    # (so non-microvm hosts remain unaffected even though the host module is imported).
+    microvm.host.enable = lib.mkDefault cfg.enable;
 
     # Validate VM dependency graph, uniqueness, and WireGuard server topology at build time.
     assertions = lib.optionals cfg.enable (

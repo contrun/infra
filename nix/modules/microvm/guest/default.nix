@@ -27,9 +27,9 @@ let
     overlays = [ inputs.microvm.overlay ];
   };
 
-  ownerUid = prefs.ownerUid or 1000;
-  ownerHome = prefs.home or "/home/e";
-  sshKeys = (prefs.privilegedKeys or [ ]) ++ (prefs.authorizedKeys or [ ]);
+  ownerUid = prefs.ownerUid;
+  ownerHome = prefs.home;
+  sshKeys = prefs.privilegedKeys ++ prefs.authorizedKeys;
   dnsServers = [
     "1.1.1.1"
     "9.9.9.9"
