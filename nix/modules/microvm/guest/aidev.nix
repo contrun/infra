@@ -18,13 +18,19 @@ let
       isDefault = vmCfg.name == "aidev";
     in
     {
-      workspaceDir =
-        s.workspaceDir
-          or (if isDefault then "${vmLib.ownerHome}/Workspace/sandbox" else "${vmLib.ownerHome}/Workspace/${vmCfg.name}");
+      workspaceDir = s.workspaceDir or "${vmLib.ownerHome}/Workspace/sandbox";
       homeVolumeSize = s.homeVolumeSize or 32768;
       nixRwVolumeSize = s.nixRwVolumeSize or 16384;
       gpuHostmem = s.gpuHostmem or "1G";
       extraPackages = s.extraPackages or (_: [ ]);
+      apps =
+        s.apps or [
+          {
+            pkg = pkgs.zed-editor;
+            desktopId = if isDefault then "vm-zed" else "vm-zed-${vmCfg.name}";
+            defaultCommand = "zeditor";
+          }
+        ];
     };
 in
 {
@@ -53,7 +59,8 @@ in
         { vmCfg }:
         let
           s = resolveSettings vmCfg;
-          extraPkgs = if builtins.isFunction s.extraPackages then s.extraPackages guestPkgs else s.extraPackages;
+          extraPkgs =
+            if builtins.isFunction s.extraPackages then s.extraPackages guestPkgs else s.extraPackages;
         in
         {
           pkgs = guestPkgs;
@@ -162,6 +169,7 @@ in
                   git
                   gh
                   neovim
+                  zed-editor
                   tmux
                   ripgrep
                   fd
@@ -193,15 +201,16 @@ in
     prefs.microvmIsolation.vms.aidev.profile = lib.mkDefault "aidev";
 
     systemd.tmpfiles.rules = lib.mkIf cfg.enable (
-      map (
-        vm: "d ${(resolveSettings vm).workspaceDir} 0750 ${legacy.owner} ${legacy.ownerGroup} -"
-      ) (builtins.filter (vm: vm.enable && vm.profile == "aidev") (builtins.attrValues cfg.vms))
+      map (vm: "d ${(resolveSettings vm).workspaceDir} 0750 ${legacy.owner} ${legacy.ownerGroup} -") (
+        builtins.filter (vm: vm.enable && vm.profile == "aidev") (builtins.attrValues cfg.vms)
+      )
     );
 
     environment.systemPackages = lib.mkIf cfg.enable (
       lib.concatMap (
         vmCfg:
         let
+          s = resolveSettings vmCfg;
           shellLauncher = pkgs.writeShellApplication {
             name = "vm-${vmCfg.name}";
             runtimeInputs = with pkgs; [
@@ -222,11 +231,23 @@ in
             name = "vm-${vmCfg.name}-gui";
             vmName = vmCfg.name;
           };
+          wrappedApps = lib.concatLists (
+            map (
+              app:
+              vmLib.mkVmApp (
+                (builtins.removeAttrs app [ "usePrimaryLauncher" ])
+                // {
+                  vmName = vmCfg.name;
+                }
+              )
+            ) s.apps
+          );
         in
         [
           shellLauncher
           guiLauncher
         ]
+        ++ wrappedApps
       ) (builtins.filter (vm: vm.enable && vm.profile == "aidev") (builtins.attrValues cfg.vms))
     );
   };
