@@ -8,78 +8,41 @@ let
   hostCfg = config.prefs.microvmIsolation;
   legacy = config.prefs.legacy;
   vmLib = hostCfg.lib;
-  guestPkgs = vmLib.guestPkgs;
 
-  # Priority 1100 sits cleanly between base VM defaults (1500 / mkOptionDefault)
-  # and specialized roles or app definitions (1000 / lib.mkDefault) as well as
-  # direct host overrides (100).
+  # Priority 1100 sits cleanly between option defaults (1500 / mkOptionDefault)
+  # and app definitions (1000 / lib.mkDefault) or direct host overrides (100).
   mkRoleDefault = lib.mkOverride 1100;
 
-  enabledGuiVms = builtins.filter (vm: vm.enable && vm.gui.enable) (
-    builtins.attrValues hostCfg.vms
-  );
+  enabledGuiVms = builtins.filter (vm: vm.enable && vm.gui.enable) (builtins.attrValues hostCfg.vms);
 
-  mkGuiGuest =
+  # Reusable GUI NixOS guest module composing `baseGuestModule`:
+  # sets base guest defaults (`guest.homeVolumeSize`) and layers Wayland/Waypipe,
+  # Virtio-GPU Venus/Zink, CJK fonts, video/render groups, and optional Downloads share.
+  guiGuestModule =
     vmCfg:
     let
       g = vmCfg.gui;
     in
+    { lib, pkgs, ... }:
     {
-      microvm = {
-        graphics.hostmem = lib.mkDefault g.gpuHostmem;
+      key = "microvm-guest-gui:${vmCfg.name}";
+      imports = [ (vmLib.baseGuestModule vmCfg) ];
 
-        shares = lib.optionals (g.downloadsDir != null) [
-          {
-            proto = "virtiofs";
-            tag = "gui-downloads";
-            source = g.downloadsDir;
-            mountPoint = "/home/${vmCfg.user}/Downloads";
-            readOnly = false;
-          }
-        ];
+      guest.homeVolumeSize = mkRoleDefault 16384;
 
-        volumes =
-          [
-            {
-              image = "${vmCfg.name}-home.img";
-              label = vmLib.mkVolumeLabel "${vmCfg.name}-home";
-              mountPoint = "/home/${vmCfg.user}";
-              size = g.homeVolumeSize;
-            }
-          ]
-          ++ lib.optionals (g.writableStoreSize != null) [
-            {
-              image = "${vmCfg.name}-nix-rw.img";
-              label = vmLib.mkVolumeLabel "${vmCfg.name}-nix-rw";
-              mountPoint = "/nix/.rw-store";
-              size = g.writableStoreSize;
-            }
-          ];
-      }
-      // lib.optionalAttrs (g.writableStoreSize != null) {
-        writableStoreOverlay = "/nix/.rw-store";
-        # Avoid DB conflict with persistent writable store overlay.
-        registerClosure = false;
-      };
+      microvm.shares = lib.optionals (g.downloadsDir != null) [
+        {
+          proto = "virtiofs";
+          tag = "gui-downloads";
+          source = g.downloadsDir;
+          mountPoint = "/home/${vmCfg.user}/Downloads";
+          readOnly = false;
+        }
+      ];
 
-      users.users.${vmCfg.user} = {
-        isNormalUser = true;
-        uid = vmLib.ownerUid;
-        group = "users";
-        extraGroups = [
-          "video"
-          "render"
-        ];
-        home = "/home/${vmCfg.user}";
-        createHome = true;
-        openssh.authorizedKeys.keys = vmLib.sshKeys;
-      };
-
-      # Ensure the mounted ext4 home volume root is owned by `${vmCfg.user}:users` (mkfs.ext4 defaults to root:root 0755).
-      systemd.tmpfiles.rules = [
-        "z /home/${vmCfg.user} 0750 ${vmCfg.user} users -"
-        "d /home/${vmCfg.user}/.cache 0750 ${vmCfg.user} users -"
-        "d /home/${vmCfg.user}/.config 0750 ${vmCfg.user} users -"
+      users.users.${vmCfg.user}.extraGroups = [
+        "video"
+        "render"
       ];
 
       # Hardware-accelerated OpenGL (Zink on Venus) + Vulkan (Venus) + DMABUF for waypipe & GUI apps.
@@ -89,7 +52,13 @@ let
       fonts = {
         enableDefaultPackages = true;
         fontconfig.enable = true;
-        packages = vmLib.cjkFonts;
+        packages = with pkgs; [
+          noto-fonts
+          noto-fonts-cjk-sans
+          noto-fonts-color-emoji
+          jetbrains-mono
+          dejavu_fonts
+        ];
       };
 
       # Set in environment.variables so non-interactive SSH commands (including `waypipe server`)
@@ -110,22 +79,18 @@ let
         QT_QPA_PLATFORM = "wayland";
       };
 
-      environment.systemPackages =
-        (with guestPkgs; [
-          waypipe
-          wl-clipboard
-          xdg-utils
-          vulkan-tools
-        ])
-        ++ (g.extraPackages guestPkgs);
-
-      networking.firewall.allowedTCPPorts = [ 22 ];
+      environment.systemPackages = with pkgs; [
+        waypipe
+        wl-clipboard
+        xdg-utils
+        vulkan-tools
+      ];
     };
 in
 {
   # Extend `vms.<name>` with typed, composable `gui.*` role options.
-  # This module defines only the reusable role (no default VM instances); concrete
-  # app VMs are instantiated in `gui-apps.nix` or composed by specialized roles.
+  # This module defines only the reusable GUI role (no default VM instances);
+  # concrete app VMs are instantiated in `gui-apps.nix` and customize guest behavior via `guestConfig`.
   options.prefs.microvmIsolation.vms = lib.mkOption {
     type = lib.types.attrsOf (
       lib.types.submodule (
@@ -140,35 +105,10 @@ in
               description = "Host directory shared read-write at `/home/<user>/Downloads` inside this VM, or `null` to disable.";
             };
 
-            homeVolumeSize = lib.mkOption {
-              type = lib.types.ints.positive;
-              default = 16384;
-              description = "Persistent ext4 home volume size (in MiB) mounted at `/home/<user>`.";
-            };
-
-            writableStoreSize = lib.mkOption {
-              type = lib.types.nullOr lib.types.ints.positive;
-              default = null;
-              description = "Optional persistent ext4 writable Nix store overlay size (in MiB) mounted at `/nix/.rw-store`.";
-            };
-
-            gpuHostmem = lib.mkOption {
-              type = lib.types.str;
-              default = "1G";
-              description = "QEMU virtio-gpu-gl hostmem size for Venus Vulkan DMABUF allocations.";
-            };
-
             defaultCommand = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
               default = null;
               description = "Default GUI command launched by `vm-<name>-gui` when invoked without arguments.";
-            };
-
-            extraPackages = lib.mkOption {
-              type = lib.types.functionTo (lib.types.listOf lib.types.package);
-              default = _: [ ];
-              example = lib.literalExpression "pkgs: [ pkgs.zotero ]";
-              description = "Function `guestPkgs -> [ packages ]` adding packages inside this GUI VM.";
             };
 
             apps = lib.mkOption {
@@ -190,7 +130,7 @@ in
             isolated = mkRoleDefault true;
             wgRole = mkRoleDefault "client";
             useProxy = mkRoleDefault true;
-            guestModules = [ (mkGuiGuest config) ];
+            guestConfig = guiGuestModule config;
           };
         }
       )
@@ -198,6 +138,8 @@ in
   };
 
   config = {
+    prefs.microvmIsolation.lib.guiGuestModule = guiGuestModule;
+
     systemd.tmpfiles.rules = lib.mkIf hostCfg.enable (
       map (vm: "d ${vm.gui.downloadsDir} 0750 ${legacy.owner} ${legacy.ownerGroup} -") (
         builtins.filter (vm: vm.gui.downloadsDir != null) enabledGuiVms

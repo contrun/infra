@@ -9,7 +9,6 @@ let
   hostCfg = config.prefs.microvmIsolation;
   hostName = config.networking.hostName;
   vmLib = hostCfg.lib;
-  guestPkgs = vmLib.guestPkgs;
 
   enabledTailscaleVms = builtins.filter (vm: vm.enable && vm.tailscale.enable) (
     builtins.attrValues hostCfg.vms
@@ -17,16 +16,21 @@ let
   hostRoutingVms = builtins.filter (vm: vm.tailscale.routeHostTraffic) enabledTailscaleVms;
   cliNames = map (vm: vm.tailscale.cliName) enabledTailscaleVms;
 
-  mkTailscaleGuest =
+  # Reusable Tailscale NixOS guest module composing `baseGuestModule`:
+  # layers hardened `tailscaled`, host-only forwarding, and NAT masquerading.
+  tailscaleGuestModule =
     vmCfg:
     let
       ts = vmCfg.tailscale;
     in
+    { lib, pkgs, ... }:
     {
+      key = "microvm-guest-tailscale:${vmCfg.name}";
+      imports = [ (vmLib.baseGuestModule vmCfg) ];
+
       microvm.volumes = [
         {
-          image =
-            if vmCfg.name == "tailscale" then "tailscale-var.img" else "${vmCfg.name}-tailscale.img";
+          image = if vmCfg.name == "tailscale" then "tailscale-var.img" else "${vmCfg.name}-tailscale.img";
           label = vmLib.mkVolumeLabel (
             if vmCfg.name == "tailscale" then "tailscale-var" else "${vmCfg.name}-ts"
           );
@@ -48,7 +52,7 @@ let
         ];
       };
 
-      # Ensure guest systemd-networkd leaves tailscale0 unmanaged (mkBaseGuest uses
+      # Ensure guest systemd-networkd leaves tailscale0 unmanaged (`baseGuestModule` uses
       # systemd.network.enable rather than networking.useNetworkd).
       systemd.network.networks."50-tailscale" = {
         matchConfig.Name = "tailscale0";
@@ -102,7 +106,7 @@ let
         '';
       };
 
-      environment.systemPackages = with guestPkgs; [
+      environment.systemPackages = with pkgs; [
         tailscale
         iproute2
         nftables
@@ -162,11 +166,7 @@ in
 
               hostname = lib.mkOption {
                 type = lib.types.str;
-                default =
-                  if isDefault then
-                    hostCfg.tailscale.hostname
-                  else
-                    "${hostName}-${name}";
+                default = if isDefault then hostCfg.tailscale.hostname else "${hostName}-${name}";
                 description = "Tailscale node hostname set via `tailscale set --hostname`.";
               };
 
@@ -217,7 +217,7 @@ in
               isolated = lib.mkDefault true;
               wgRole = lib.mkDefault "none";
               useProxy = lib.mkDefault false;
-              guestModules = [ (mkTailscaleGuest config) ];
+              guestConfig = tailscaleGuestModule config;
             };
           }
         )
@@ -227,6 +227,7 @@ in
 
   config = lib.mkMerge [
     {
+      prefs.microvmIsolation.lib.tailscaleGuestModule = tailscaleGuestModule;
       # Default single `tailscale` instance.
       prefs.microvmIsolation.vms.tailscale.tailscale.enable = lib.mkDefault true;
     }
@@ -264,7 +265,9 @@ in
           assertions = [
             {
               assertion = builtins.length hostRoutingVms <= 1;
-              message = "prefs.microvmIsolation.vms: at most one enabled tailscale instance may set tailscale.routeHostTraffic = true (found: ${lib.concatMapStringsSep ", " (vm: vm.name) hostRoutingVms}).";
+              message = "prefs.microvmIsolation.vms: at most one enabled tailscale instance may set tailscale.routeHostTraffic = true (found: ${
+                lib.concatMapStringsSep ", " (vm: vm.name) hostRoutingVms
+              }).";
             }
             {
               assertion = builtins.length cliNames == builtins.length (lib.unique cliNames);
@@ -280,9 +283,7 @@ in
             }) vm.tailscale.extraRoutes
           ) enabledTailscaleVms;
 
-          environment.systemPackages = lib.concatMap (
-            vm: [ (mkCliProxy vm) ]
-          ) enabledTailscaleVms;
+          environment.systemPackages = lib.concatMap (vm: [ (mkCliProxy vm) ]) enabledTailscaleVms;
         }
 
         (lib.mkIf (primaryTsVm != null) {

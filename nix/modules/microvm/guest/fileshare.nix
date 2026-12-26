@@ -13,12 +13,19 @@ let
     builtins.attrValues hostCfg.vms
   );
 
-  mkFileshareGuest =
+  # Reusable fileshare NixOS guest module composing `baseGuestModule`:
+  # layers Samba SMB3, vsftpd, and shared-data virtiofs mount (normal user `vmCfg.user`
+  # is provisioned automatically by `baseGuestModule`).
+  fileshareGuestModule =
     vmCfg:
     let
       fs = vmCfg.fileshare;
     in
+    { ... }:
     {
+      key = "microvm-guest-fileshare:${vmCfg.name}";
+      imports = [ (vmLib.baseGuestModule vmCfg) ];
+
       microvm = {
         shares = [
           {
@@ -32,8 +39,7 @@ let
 
         volumes = [
           {
-            image =
-              if vmCfg.name == "fileshare" then "fileshare-var.img" else "${vmCfg.name}-fileshare.img";
+            image = if vmCfg.name == "fileshare" then "fileshare-var.img" else "${vmCfg.name}-fileshare.img";
             label = vmLib.mkVolumeLabel (
               if vmCfg.name == "fileshare" then "fileshare-var" else "${vmCfg.name}-fs"
             );
@@ -41,13 +47,6 @@ let
             size = fs.varVolumeSize;
           }
         ];
-      };
-
-      users.users.${vmCfg.user} = {
-        isNormalUser = true;
-        uid = vmLib.ownerUid;
-        group = "users";
-        openssh.authorizedKeys.keys = vmLib.sshKeys;
       };
 
       services.samba = {
@@ -154,7 +153,7 @@ in
               isolated = lib.mkDefault true;
               wgRole = lib.mkDefault "client";
               useProxy = lib.mkDefault false;
-              guestModules = [ (mkFileshareGuest config) ];
+              guestConfig = fileshareGuestModule config;
             };
           }
         )
@@ -163,6 +162,7 @@ in
   };
 
   config = {
+    prefs.microvmIsolation.lib.fileshareGuestModule = fileshareGuestModule;
     # Default single `fileshare` instance.
     prefs.microvmIsolation.vms.fileshare.fileshare.enable = lib.mkDefault true;
 

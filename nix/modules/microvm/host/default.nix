@@ -25,24 +25,27 @@ let
   # - Primary role instances (where `name` matches one of its enabled `roles`) are allocated
   #   before secondary instances so adding a new instance never displaces primary IPs on a
   #   hash collision.
-  hexCharToInt = c: {
-    "0" = 0;
-    "1" = 1;
-    "2" = 2;
-    "3" = 3;
-    "4" = 4;
-    "5" = 5;
-    "6" = 6;
-    "7" = 7;
-    "8" = 8;
-    "9" = 9;
-    "a" = 10;
-    "b" = 11;
-    "c" = 12;
-    "d" = 13;
-    "e" = 14;
-    "f" = 15;
-  }.${c};
+  hexCharToInt =
+    c:
+    {
+      "0" = 0;
+      "1" = 1;
+      "2" = 2;
+      "3" = 3;
+      "4" = 4;
+      "5" = 5;
+      "6" = 6;
+      "7" = 7;
+      "8" = 8;
+      "9" = 9;
+      "a" = 10;
+      "b" = 11;
+      "c" = 12;
+      "d" = 13;
+      "e" = 14;
+      "f" = 15;
+    }
+    .${c};
 
   hashToOctet =
     name:
@@ -75,9 +78,7 @@ let
 
   allocatedOctets =
     let
-      explicitUsed = builtins.filter (x: x != null) (
-        map (name: cfg.vms.${name}.hostOctet) allVmNames
-      );
+      explicitUsed = builtins.filter (x: x != null) (map (name: cfg.vms.${name}.hostOctet) allVmNames);
       step =
         acc: name:
         let
@@ -127,13 +128,15 @@ let
   # Base submodule for every MicroVM instance.
   # Individual guest modules under `nix/modules/microvm/guest/` extend `options.prefs.microvmIsolation.vms`
   # with their own typed role options (e.g. `netproxy.*`, `tailscale.*`, `gui.*`, `fileshare.*`)
-  # and append their guest NixOS module(s) to `guestModules`.
+  # and compose their guest NixOS modules into `guestConfig` (`deferredModule`).
   baseVmSubmodule = lib.types.submodule (
     { name, config, ... }:
     let
       resolvedOctet = allocatedOctets.${name};
       gatewayVm =
-        if config.wgRole == "client" && config.proxyGateway != null && (cfg.vms ? ${config.proxyGateway}) then
+        if
+          config.wgRole == "client" && config.proxyGateway != null && (cfg.vms ? ${config.proxyGateway})
+        then
           cfg.vms.${config.proxyGateway}
         else
           null;
@@ -201,8 +204,7 @@ let
           type = lib.types.str;
           default =
             let
-              octetHex =
-                lib.toLower (lib.fixedWidthString 2 "0" (lib.toHexString config.octet));
+              octetHex = lib.toLower (lib.fixedWidthString 2 "0" (lib.toHexString config.octet));
             in
             "02:00:00:17:70:${octetHex}";
           description = "Deterministic locally-administered MAC address on microbr0.";
@@ -298,10 +300,10 @@ let
           ) config.proxyGateway;
           description = "Other MicroVM instance names that must be enabled (validated at build time) and started before this MicroVM (enforced via systemd wants/after).";
         };
-        guestModules = lib.mkOption {
-          type = lib.types.listOf lib.types.raw;
-          default = [ ];
-          description = "Guest NixOS modules merged into `microvm.vms.<name>.config` (populated by enabled role modules and optionally extended per instance).";
+        guestConfig = lib.mkOption {
+          type = lib.types.deferredModule;
+          default = { };
+          description = "Guest NixOS module(s) merged into `microvm.vms.<name>.config` (populated by enabled role modules and freely extended per instance or per host).";
         };
       };
     }
@@ -415,9 +417,9 @@ in
 
     lib = lib.mkOption {
       internal = true;
-      type = lib.types.attrsOf lib.types.raw;
+      type = lib.types.lazyAttrsOf lib.types.raw;
       default = { };
-      description = "Internal helper functions shared across `nix/modules/microvm/{host,guest}/*.nix` modules.";
+      description = "Internal helper functions and guest classes shared across `nix/modules/microvm/{host,guest}/*.nix` modules.";
     };
   };
 
@@ -463,8 +465,9 @@ in
         ) enabledVms
       );
 
-      # Instantiate every enabled MicroVM by composing the shared guest baseline,
-      # optional wg-proxy client, and all guest modules contributed by its enabled roles.
+      # Instantiate every enabled MicroVM by composing `baseGuestModule` with its
+      # merged `guestConfig` (`deferredModule`). Because `baseGuestModule` carries a
+      # per-VM module `key`, diamond imports across composed roles are deduplicated automatically.
       microvm.vms = lib.mkIf cfg.enable (
         builtins.listToAttrs (
           map (vm: {
@@ -474,10 +477,9 @@ in
               inherit (vm) autostart;
               config = {
                 imports = [
-                  (vmLib.mkBaseGuest { vmCfg = vm; })
-                  (vmLib.mkWgProxyClient vm)
-                ]
-                ++ vm.guestModules;
+                  (vmLib.baseGuestModule vm)
+                  vm.guestConfig
+                ];
               };
             };
           }) enabledVms
@@ -493,37 +495,43 @@ in
       #   so non-root host users in `kvm` can SSH via `vsock-mux/` without sudo.
       systemd.services = lib.mkIf cfg.enable (
         builtins.listToAttrs (
-          map (
-            vm:
-            let
-              depUnits = map (dep: "microvm@${dep}.service") vm.dependsOn;
-              isChv = vm.hypervisor == "cloud-hypervisor";
-              svcConfig =
-                lib.optionalAttrs vm.gpu {
-                  CacheDirectory = "microvm-${vm.name}";
-                  Environment = [
-                    "XDG_CACHE_HOME=/var/cache/microvm-${vm.name}"
-                    "MESA_SHADER_CACHE_DIR=/var/cache/microvm-${vm.name}/mesa"
-                  ];
-                }
-                // lib.optionalAttrs isChv {
-                  ExecStartPost = [
-                    "+${pkgs.coreutils}/bin/chmod g+rw /var/lib/microvms/${vm.name}/notify.vsock"
-                  ];
-                };
-            in
-            {
-              name = "microvm@${vm.name}";
-              value =
-                lib.optionalAttrs (depUnits != [ ]) {
-                  wants = depUnits;
-                  after = depUnits;
-                }
-                // lib.optionalAttrs (svcConfig != { }) {
-                  serviceConfig = svcConfig;
-                };
-            }
-          ) (builtins.filter (vm: vm.gpu || vm.dependsOn != [ ] || vm.hypervisor == "cloud-hypervisor") enabledVms)
+          map
+            (
+              vm:
+              let
+                depUnits = map (dep: "microvm@${dep}.service") vm.dependsOn;
+                isChv = vm.hypervisor == "cloud-hypervisor";
+                svcConfig =
+                  lib.optionalAttrs vm.gpu {
+                    CacheDirectory = "microvm-${vm.name}";
+                    Environment = [
+                      "XDG_CACHE_HOME=/var/cache/microvm-${vm.name}"
+                      "MESA_SHADER_CACHE_DIR=/var/cache/microvm-${vm.name}/mesa"
+                    ];
+                  }
+                  // lib.optionalAttrs isChv {
+                    ExecStartPost = [
+                      "+${pkgs.coreutils}/bin/chmod g+rw /var/lib/microvms/${vm.name}/notify.vsock"
+                    ];
+                  };
+              in
+              {
+                name = "microvm@${vm.name}";
+                value =
+                  lib.optionalAttrs (depUnits != [ ]) {
+                    wants = depUnits;
+                    after = depUnits;
+                  }
+                  // lib.optionalAttrs (svcConfig != { }) {
+                    serviceConfig = svcConfig;
+                  };
+              }
+            )
+            (
+              builtins.filter (
+                vm: vm.gpu || vm.dependsOn != [ ] || vm.hypervisor == "cloud-hypervisor"
+              ) enabledVms
+            )
         )
       );
     }

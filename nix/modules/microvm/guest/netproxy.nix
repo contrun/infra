@@ -8,7 +8,6 @@
 let
   hostCfg = config.prefs.microvmIsolation;
   vmLib = hostCfg.lib;
-  guestPkgs = vmLib.guestPkgs;
 
   enabledNetproxyVms = builtins.filter (vm: vm.enable && vm.netproxy.enable) (
     builtins.attrValues hostCfg.vms
@@ -17,13 +16,19 @@ let
     map (vm: vm.netproxy.localForwardPort) enabledNetproxyVms
   );
 
-  mkNetproxyGuest =
+  # Reusable netproxy NixOS guest module composing `baseGuestModule`:
+  # layers sing-box TUN proxy, WireGuard gateway, and strict nftables peer isolation.
+  netproxyGuestModule =
     vmCfg:
     let
       np = vmCfg.netproxy;
       wgEnabled = hostCfg.wgProxy.enable && vmCfg.wgRole == "server" && vmCfg.wgSubnet != null;
     in
+    { lib, pkgs, ... }:
     {
+      key = "microvm-guest-netproxy:${vmCfg.name}";
+      imports = [ (vmLib.baseGuestModule vmCfg) ];
+
       microvm = {
         shares = [
           {
@@ -44,8 +49,7 @@ let
 
         volumes = [
           {
-            image =
-              if vmCfg.name == "netproxy" then "netproxy-var.img" else "${vmCfg.name}-singbox.img";
+            image = if vmCfg.name == "netproxy" then "netproxy-var.img" else "${vmCfg.name}-singbox.img";
             label = vmLib.mkVolumeLabel (
               if vmCfg.name == "netproxy" then "netproxy-var" else "${vmCfg.name}-sb"
             );
@@ -127,9 +131,9 @@ let
           "/run/wg-proxy-keys/peers.conf"
         ];
         path = [
-          guestPkgs.iproute2
-          guestPkgs.wireguard-tools
-          guestPkgs.coreutils
+          pkgs.iproute2
+          pkgs.wireguard-tools
+          pkgs.coreutils
         ];
         serviceConfig = {
           Type = "oneshot";
@@ -165,14 +169,14 @@ let
           ExecStartPre = lib.mkForce [ "" ];
           ExecStart = lib.mkForce [
             ""
-            "${lib.getExe guestPkgs.sing-box} -D \${STATE_DIRECTORY} -c /etc/sing-box/config.json run"
+            "${lib.getExe pkgs.sing-box} -D \${STATE_DIRECTORY} -c /etc/sing-box/config.json run"
           ];
           Restart = "on-failure";
           RestartSec = "3s";
         };
       };
 
-      environment.systemPackages = with guestPkgs; [
+      environment.systemPackages = with pkgs; [
         sing-box
         wireguard-tools
         curl
@@ -253,7 +257,7 @@ in
               isolated = lib.mkDefault false;
               wgRole = lib.mkDefault "server";
               useProxy = lib.mkDefault false;
-              guestModules = [ (mkNetproxyGuest config) ];
+              guestConfig = netproxyGuestModule config;
             };
           }
         )
@@ -263,6 +267,7 @@ in
 
   config = lib.mkMerge [
     {
+      prefs.microvmIsolation.lib.netproxyGuestModule = netproxyGuestModule;
       # Default single `netproxy` instance.
       prefs.microvmIsolation.vms.netproxy.netproxy.enable = lib.mkDefault true;
     }
