@@ -15,9 +15,17 @@ let
   enabledVmNames = map (vm: vm.name) enabledVms;
 
   wgServerVms = builtins.filter (vm: vm.wgRole == "server") enabledVms;
-  wgServerVm = if wgServerVms == [ ] then null else builtins.head wgServerVms;
-  wgClientVms = builtins.filter (vm: vm.wgRole == "client") enabledVms;
-  wgEnabled = cfg.wgProxy.enable && wgServerVm != null;
+  wgServerNames = map (vm: vm.name) wgServerVms;
+  wgClientVms = builtins.filter (
+    vm:
+    vm.wgRole == "client"
+    && vm.proxyGateway != null
+    && (cfg.vms ? ${vm.proxyGateway})
+    && cfg.vms.${vm.proxyGateway}.enable
+    && cfg.vms.${vm.proxyGateway}.wgRole == "server"
+  ) enabledVms;
+  wgEnabled = cfg.wgProxy.enable && wgServerVms != [ ];
+  defaultGw = cfg.wgProxy.defaultGateway;
 
   mkEnsureVmSnippet = vmName: ip: ''
     mkdir -p "$HOME/.local/state"
@@ -36,7 +44,7 @@ let
     done
   '';
 
-  # General Waypipe-over-VSOCK GUI launcher for any GPU-enabled MicroVM.
+  # General Waypipe-over-VSOCK GUI launcher for any GPU-enabled MicroVM instance.
   # - Uses direct uncompressed AF_VSOCK (`--vsock --compress none`) to avoid OpenSSH
   #   encryption, TCP/TAP framing, and LZ4 CPU overhead on video frames.
   # - Attaches Sway/Wayland security-context-v1 (`--secctx`) isolation.
@@ -348,19 +356,21 @@ let
     name = "vm-status";
     runtimeInputs = with pkgs; [ systemd ];
     text = ''
-      for vm in ${lib.escapeShellArgs enabledVmNames}; do
-        state=$(systemctl is-active "microvm@$vm.service" 2>/dev/null || true)
-        printf "%-12s %s\n" "$vm" "$state"
-      done
+      printf "%-18s %-12s %-15s %s\n" "INSTANCE" "PROFILE" "IP" "STATE"
+      ${lib.concatMapStringsSep "\n" (vm: ''
+        state=$(systemctl is-active "microvm@${vm.name}.service" 2>/dev/null || true)
+        printf "%-18s %-12s %-15s %s\n" ${lib.escapeShellArg vm.name} ${lib.escapeShellArg vm.profile} ${lib.escapeShellArg vm.ip} "$state"
+      '') enabledVms}
     '';
   };
 
-  # Dynamic runtime controller for WireGuard-based per-VM proxy routing and gateway TUN proxy.
-  # Discovers gateway and client VMs automatically from `cfg.vms`.
+  # Dynamic runtime controller for WireGuard-based per-VM proxy routing and gateway TUN proxies.
+  # Supports multiple `wgRole = "server"` gateway instances (e.g. `netproxy`, `netproxy-us`).
   vmProxy =
     let
       clientNames = map (vm: vm.name) wgClientVms;
       targetHint = lib.concatStringsSep "|" (clientNames ++ [ "host" ]);
+      gwHint = lib.concatStringsSep "|" wgServerNames;
     in
     pkgs.writeShellApplication {
       name = "vm-proxy";
@@ -370,13 +380,17 @@ let
         coreutils
       ];
       text = ''
+        DEFAULT_GW="${defaultGw}"
+        GATEWAYS=( ${lib.escapeShellArgs wgServerNames} )
+        CLIENTS=( ${lib.escapeShellArgs clientNames} )
+
         usage() {
           cat >&2 <<'EOF'
         Usage:
-          vm-proxy status                     Show wg-proxy state per VM & gateway TUN state
-          vm-proxy on  <${targetHint}>   Route target through ${wgServerVm.name} via WireGuard
-          vm-proxy off <${targetHint}>   Bypass ${wgServerVm.name} (direct NAT) for target
-          vm-proxy tun <on|off|status>        Enable/disable sing-box TUN capture inside ${wgServerVm.name}
+          vm-proxy status                         Show wg-proxy state per VM & gateway TUN state
+          vm-proxy on  <${targetHint}> [${gwHint}]   Route target through its WireGuard gateway
+          vm-proxy off <${targetHint}> [${gwHint}]   Bypass WireGuard gateway (direct NAT) for target
+          vm-proxy tun <on|off|status> [${gwHint}]   Enable/disable sing-box TUN inside a gateway VM
         EOF
           exit 1
         }
@@ -384,6 +398,20 @@ let
         vm_ip() {
           case "$1" in
             ${lib.concatMapStringsSep "\n" (vm: "${vm.name}) echo \"${vm.ip}\" ;;") enabledVms}
+            *) return 1 ;;
+          esac
+        }
+
+        vm_gateway() {
+          case "$1" in
+            ${lib.concatMapStringsSep "\n" (vm: "${vm.name}) echo \"${vm.proxyGateway}\" ;;") wgClientVms}
+            *) return 1 ;;
+          esac
+        }
+
+        is_gateway() {
+          case "$1" in
+            ${lib.concatMapStringsSep "\n" (name: "${name}) return 0 ;;") wgServerNames}
             *) return 1 ;;
           esac
         }
@@ -401,28 +429,38 @@ let
         cmd="''${1:-status}"
         case "$cmd" in
           status)
-            net_state=$(systemctl is-active microvm@${wgServerVm.name}.service 2>/dev/null || true)
-            if [ "$net_state" = "active" ]; then
-              tun_state=$(ssh_vm "${wgServerVm.ip}" "systemctl is-active sing-box.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
-              wg_srv=$(ssh_vm "${wgServerVm.ip}" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
-            else
-              tun_state="vm-stopped"
-              wg_srv="vm-stopped"
-            fi
-            printf "%-12s vm=%-10s wg-server=%-12s sing-box-tun=%s\n" "${wgServerVm.name}" "$net_state" "$wg_srv" "$tun_state"
+            for gw in "''${GATEWAYS[@]}"; do
+              net_state=$(systemctl is-active "microvm@$gw.service" 2>/dev/null || true)
+              if [ "$net_state" = "active" ]; then
+                gw_ip=$(vm_ip "$gw")
+                tun_state=$(ssh_vm "$gw_ip" "systemctl is-active sing-box.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
+                wg_srv=$(ssh_vm "$gw_ip" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
+              else
+                tun_state="vm-stopped"
+                wg_srv="vm-stopped"
+              fi
+              printf "%-16s vm=%-10s wg-server=%-12s sing-box-tun=%s\n" "$gw" "$net_state" "$wg_srv" "$tun_state"
+            done
 
-            host_wg=$(systemctl is-active wg-proxy-host.service 2>/dev/null || true)
-            printf "%-12s vm=%-10s wg-proxy=%s\n" "host" "bare-metal" "$host_wg"
+            active_host_gw="inactive"
+            for gw in "''${GATEWAYS[@]}"; do
+              if systemctl is-active --quiet "wg-proxy-host-$gw.service"; then
+                active_host_gw="active ($gw)"
+                break
+              fi
+            done
+            printf "%-16s vm=%-10s wg-proxy=%s\n" "host" "bare-metal" "$active_host_gw"
 
-            for vm in ${lib.escapeShellArgs clientNames}; do
+            for vm in "''${CLIENTS[@]}"; do
               st=$(systemctl is-active "microvm@$vm.service" 2>/dev/null || true)
+              gw=$(vm_gateway "$vm")
               if [ "$st" = "active" ]; then
                 ip=$(vm_ip "$vm")
                 wg_st=$(ssh_vm "$ip" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
               else
                 wg_st="vm-stopped"
               fi
-              printf "%-12s vm=%-10s wg-proxy=%s\n" "$vm" "$st" "$wg_st"
+              printf "%-16s vm=%-10s gw=%-12s wg-proxy=%s\n" "$vm" "$st" "$gw" "$wg_st"
             done
             ;;
 
@@ -433,39 +471,51 @@ let
             [ "$cmd" = "off" ] && action="stop"
 
             if [ "$target" = "host" ]; then
-              exec systemctl "$action" wg-proxy-host.service
+              gw="''${3:-$DEFAULT_GW}"
+              is_gateway "$gw" || usage
+              if [ "$cmd" = "off" ] && [ -z "''${3:-}" ]; then
+                for g in "''${GATEWAYS[@]}"; do
+                  systemctl stop "wg-proxy-host-$g.service" 2>/dev/null || true
+                done
+                exit 0
+              fi
+              exec systemctl "$action" "wg-proxy-host-$gw.service"
             fi
 
             ip=$(vm_ip "$target") || usage
+            gw=$(vm_gateway "$target") || usage
             if ! systemctl is-active --quiet "microvm@$target.service"; then
               echo "microvm@$target.service is not running." >&2
               exit 1
             fi
-            if [ "$cmd" = "on" ] && ! systemctl is-active --quiet microvm@${wgServerVm.name}.service; then
-              echo "Starting microvm@${wgServerVm.name}.service first..." >&2
-              systemctl start microvm@${wgServerVm.name}.service
+            if [ "$cmd" = "on" ] && ! systemctl is-active --quiet "microvm@$gw.service"; then
+              echo "Starting microvm@$gw.service first..." >&2
+              systemctl start "microvm@$gw.service"
             fi
             ssh_vm "$ip" "systemctl $action wg-proxy.service"
-            echo "$target: wg-proxy $cmd"
+            echo "$target: wg-proxy $cmd (via $gw)"
             ;;
 
           tun)
             sub="''${2:-status}"
-            if ! systemctl is-active --quiet microvm@${wgServerVm.name}.service; then
-              echo "microvm@${wgServerVm.name}.service is not running." >&2
+            gw="''${3:-$DEFAULT_GW}"
+            is_gateway "$gw" || usage
+            gw_ip=$(vm_ip "$gw")
+            if ! systemctl is-active --quiet "microvm@$gw.service"; then
+              echo "microvm@$gw.service is not running." >&2
               exit 1
             fi
             case "$sub" in
               on)
-                ssh_vm "${wgServerVm.ip}" "systemctl start sing-box.service"
-                echo "${wgServerVm.name}: sing-box TUN enabled"
+                ssh_vm "$gw_ip" "systemctl start sing-box.service"
+                echo "$gw: sing-box TUN enabled"
                 ;;
               off)
-                ssh_vm "${wgServerVm.ip}" "systemctl stop sing-box.service"
-                echo "${wgServerVm.name}: sing-box TUN disabled (direct NAT forwarding)"
+                ssh_vm "$gw_ip" "systemctl stop sing-box.service"
+                echo "$gw: sing-box TUN disabled (direct NAT forwarding)"
                 ;;
               status)
-                ssh_vm "${wgServerVm.ip}" "systemctl status sing-box.service --no-pager"
+                ssh_vm "$gw_ip" "systemctl status sing-box.service --no-pager"
                 ;;
               *) usage ;;
             esac
@@ -481,7 +531,7 @@ in
 {
   config = lib.mkMerge [
     {
-      # Expose reusable launcher/desktop-wrapper helpers to per-VM modules.
+      # Expose reusable launcher/desktop-wrapper helpers to per-VM profile modules.
       prefs.microvmIsolation.lib = {
         inherit
           mkEnsureVmSnippet
@@ -493,99 +543,99 @@ in
       };
     }
     (lib.mkIf cfg.enable {
-    # Generate an ephemeral per-boot Ed25519 keypair in tmpfs (/run/microvm-ssh) so
-    # the host can seamlessly log into every MicroVM without relying on personal/TPM keys.
-    # Only `<sshKeyDir>/pub` (public key only) is mounted read-only into guests; the private
-    # key stays strictly on the host with mode 0400 owned by the host user.
-    systemd.services =
-      builtins.listToAttrs (
-        map (name: {
-          name = "microvm-virtiofsd@${name}";
-          value = {
-            wants = [ "microvm-ssh-keys.service" ];
-            after = [ "microvm-ssh-keys.service" ];
+      # Generate an ephemeral per-boot Ed25519 keypair in tmpfs (/run/microvm-ssh) so
+      # the host can seamlessly log into every MicroVM without relying on personal/TPM keys.
+      # Only `<sshKeyDir>/pub` (public key only) is mounted read-only into guests; the private
+      # key stays strictly on the host with mode 0400 owned by the host user.
+      systemd.services =
+        builtins.listToAttrs (
+          map (name: {
+            name = "microvm-virtiofsd@${name}";
+            value = {
+              wants = [ "microvm-ssh-keys.service" ];
+              after = [ "microvm-ssh-keys.service" ];
+            };
+          }) enabledVmNames
+        )
+        // {
+          microvm-ssh-keys = {
+            description = "Generate ephemeral per-boot SSH keypair for host-to-MicroVM access";
+            wantedBy = [ "multi-user.target" ];
+            before = [
+              "microvms.target"
+            ]
+            ++ map (name: "microvm@${name}.service") enabledVmNames
+            ++ map (name: "microvm-virtiofsd@${name}.service") enabledVmNames;
+            path = [
+              pkgs.coreutils
+              pkgs.openssh
+            ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              UMask = "0077";
+            };
+            script = ''
+              set -euo pipefail
+              KEY_DIR="${sshKeyDir}"
+              PUB_DIR="$KEY_DIR/pub"
+
+              # Enforce strict root ownership and 0755 permissions on pub dir so guest sshd
+              # StrictModes accepts /run/microvm-ssh-pub/authorized_keys even if tmpfiles
+              # pre-created the directory with group-writable permissions.
+              install -d -m 0755 -o root -g root "$KEY_DIR" "$PUB_DIR"
+              chown root:root "$KEY_DIR" "$PUB_DIR"
+              chmod 0755 "$KEY_DIR" "$PUB_DIR"
+
+              if [ ! -s "$KEY_DIR/id_ed25519" ]; then
+                rm -f "$KEY_DIR/id_ed25519" "$KEY_DIR/id_ed25519.pub"
+                ssh-keygen -q -t ed25519 -N "" -C "microvm-host-ephemeral" -f "$KEY_DIR/id_ed25519"
+              fi
+
+              chown "${legacy.owner}:${legacy.ownerGroup}" "$KEY_DIR/id_ed25519"
+              chmod 0400 "$KEY_DIR/id_ed25519"
+
+              install -m 0444 -o root -g root "$KEY_DIR/id_ed25519.pub" "$PUB_DIR/authorized_keys"
+            '';
           };
-        }) enabledVmNames
-      )
-      // {
-        microvm-ssh-keys = {
-          description = "Generate ephemeral per-boot SSH keypair for host-to-MicroVM access";
-          wantedBy = [ "multi-user.target" ];
-          before = [
-            "microvms.target"
-          ]
-          ++ map (name: "microvm@${name}.service") enabledVmNames
-          ++ map (name: "microvm-virtiofsd@${name}.service") enabledVmNames;
-          path = [
-            pkgs.coreutils
-            pkgs.openssh
-          ];
-          serviceConfig = {
-            Type = "oneshot";
-            RemainAfterExit = true;
-            UMask = "0077";
-          };
-          script = ''
-            set -euo pipefail
-            KEY_DIR="${sshKeyDir}"
-            PUB_DIR="$KEY_DIR/pub"
-
-            # Enforce strict root ownership and 0755 permissions on pub dir so guest sshd
-            # StrictModes accepts /run/microvm-ssh-pub/authorized_keys even if tmpfiles
-            # pre-created the directory with group-writable permissions.
-            install -d -m 0755 -o root -g root "$KEY_DIR" "$PUB_DIR"
-            chown root:root "$KEY_DIR" "$PUB_DIR"
-            chmod 0755 "$KEY_DIR" "$PUB_DIR"
-
-            if [ ! -s "$KEY_DIR/id_ed25519" ]; then
-              rm -f "$KEY_DIR/id_ed25519" "$KEY_DIR/id_ed25519.pub"
-              ssh-keygen -q -t ed25519 -N "" -C "microvm-host-ephemeral" -f "$KEY_DIR/id_ed25519"
-            fi
-
-            chown "${legacy.owner}:${legacy.ownerGroup}" "$KEY_DIR/id_ed25519"
-            chmod 0400 "$KEY_DIR/id_ed25519"
-
-            install -m 0444 -o root -g root "$KEY_DIR/id_ed25519.pub" "$PUB_DIR/authorized_keys"
-          '';
         };
+
+      # Single source of truth for per-VM HostName, User, ephemeral key, and hardened SSH options.
+      environment.etc."ssh/ssh_config.d/90-microvm-isolation.conf" = lib.mkIf (enabledVms != [ ]) {
+        text = ''
+          ${lib.concatMapStringsSep "\n" (vm: ''
+            Host ${vm.name}.vm ${vm.ip}
+              HostName ${vm.ip}
+              User ${vm.user}
+          '') enabledVms}
+          Host ${lib.concatMapStringsSep " " (vm: "${vm.name}.vm ${vm.ip}") enabledVms}
+            IdentityFile ${sshPrivKey}
+            IdentitiesOnly yes
+            ForwardAgent no
+            ForwardX11 no
+            StrictHostKeyChecking no
+            UserKnownHostsFile /dev/null
+            ConnectTimeout 5
+            ServerAliveInterval 30
+        '';
       };
 
-    # Single source of truth for per-VM HostName, User, ephemeral key, and hardened SSH options.
-    environment.etc."ssh/ssh_config.d/90-microvm-isolation.conf" = lib.mkIf (enabledVms != [ ]) {
-      text = ''
-        ${lib.concatMapStringsSep "\n" (vm: ''
-          Host ${vm.name}.vm ${vm.ip}
-            HostName ${vm.ip}
-            User ${vm.user}
-        '') enabledVms}
-        Host ${lib.concatMapStringsSep " " (vm: "${vm.name}.vm ${vm.ip}") enabledVms}
-          IdentityFile ${sshPrivKey}
-          IdentitiesOnly yes
-          ForwardAgent no
-          ForwardX11 no
-          StrictHostKeyChecking no
-          UserKnownHostsFile /dev/null
-          ConnectTimeout 5
-          ServerAliveInterval 30
+      # Allow members of @wheel to start/stop/restart MicroVMs, keygen, and wg-proxy-host-* without interactive sudo prompts.
+      security.polkit.extraConfig = ''
+        polkit.addRule(function(action, subject) {
+          if (action.id == "org.freedesktop.systemd1.manage-units" &&
+              (/^(microvm@[a-z0-9_-]+|microvm-ssh-keys|wg-proxy-host(-[a-z0-9_-]+)?)\.service$/.test(action.lookup("unit"))) &&
+              subject.isInGroup("wheel")) {
+            return polkit.Result.YES;
+          }
+        });
       '';
-    };
 
-    # Allow members of @wheel to start/stop/restart MicroVMs, keygen, and wg-proxy-host without interactive sudo prompts.
-    security.polkit.extraConfig = ''
-      polkit.addRule(function(action, subject) {
-        if (action.id == "org.freedesktop.systemd1.manage-units" &&
-            (/^(microvm@[a-z0-9_-]+|microvm-ssh-keys|wg-proxy-host)\.service$/.test(action.lookup("unit"))) &&
-            subject.isInGroup("wheel")) {
-          return polkit.Result.YES;
-        }
-      });
-    '';
-
-    environment.systemPackages = [
-      pkgs.waypipe
-      vmStatus
-    ]
-    ++ lib.optional wgEnabled vmProxy;
+      environment.systemPackages = [
+        pkgs.waypipe
+        vmStatus
+      ]
+      ++ lib.optional wgEnabled vmProxy;
     })
   ];
 }

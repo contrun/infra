@@ -11,15 +11,13 @@ let
   legacy = config.prefs.legacy;
   subnet = cfg.subnetPrefix;
   gateway = "${subnet}.1";
-  wgSubnet = cfg.wgProxy.subnetPrefix;
   wgPort = cfg.wgProxy.port;
   wgKeyDir = cfg.wgProxy.keyDir;
   sshKeyDir = cfg.sshKeyDir;
 
   enabledVms = builtins.filter (vm: vm.enable) (builtins.attrValues cfg.vms);
   wgServerVms = builtins.filter (vm: vm.wgRole == "server") enabledVms;
-  wgServerVm = if wgServerVms == [ ] then null else builtins.head wgServerVms;
-  wgEnabled = cfg.wgProxy.enable && wgServerVm != null;
+  wgEnabled = cfg.wgProxy.enable && wgServerVms != [ ];
 
   guestPkgs = import inputs.nixpkgs {
     system = pkgs.stdenv.hostPlatform.system;
@@ -44,13 +42,21 @@ let
     dejavu_fonts
   ];
 
-  # Shared guest baseline builder used by individual guest modules under nix/modules/microvm/guest/.
+  # Deterministic ext4-safe volume label (ext4 labels are limited to 16 bytes).
+  mkVolumeLabel =
+    name:
+    if builtins.stringLength name <= 16 then
+      name
+    else
+      "${builtins.substring 0 11 name}-${builtins.substring 0 4 (builtins.hashString "sha256" name)}";
+
+  # Shared guest baseline builder used by all guest profiles under nix/modules/microvm/guest/.
   mkBaseGuest =
     {
       vmCfg,
       hypervisor ? "cloud-hypervisor",
       gpuHostmem ? "1G",
-      tapId ? "vm-${vmCfg.name}",
+      tapId ? vmCfg.tapId,
       extraShares ? [ ],
       extraVolumes ? [ ],
     }:
@@ -152,12 +158,27 @@ let
     };
 
   # WireGuard client module attached to any guest participating in wg-proxy.
-  # Starting `wg-proxy.service` routes 0.0.0.0/0 transparently through the wgRole="server" VM
+  # Starting `wg-proxy.service` routes 0.0.0.0/0 transparently through `vmCfg.proxyGateway`
   # (while keeping local 10.177.0.0/24 host SSH untouched via suppress_prefixlength 0).
   # Stopping `wg-proxy.service` reverts instantly to direct NAT (unless proxyOnly killswitch is set).
   mkWgProxyClient =
     vmCfg:
-    lib.optionalAttrs (wgEnabled && vmCfg.wgRole == "client") {
+    let
+      gatewayVm =
+        if
+          wgEnabled
+          && vmCfg.wgRole == "client"
+          && vmCfg.proxyGateway != null
+          && (cfg.vms ? ${vmCfg.proxyGateway})
+          && cfg.vms.${vmCfg.proxyGateway}.enable
+          && cfg.vms.${vmCfg.proxyGateway}.wgRole == "server"
+        then
+          cfg.vms.${vmCfg.proxyGateway}
+        else
+          null;
+      gatewayPort = if gatewayVm != null then (gatewayVm.settings.wgPort or wgPort) else wgPort;
+    in
+    lib.optionalAttrs (gatewayVm != null) {
       microvm.shares = [
         {
           proto = "virtiofs";
@@ -174,13 +195,13 @@ let
       };
 
       systemd.services.wg-proxy = {
-        description = "Transparent WireGuard proxy tunnel to ${wgServerVm.name} MicroVM";
+        description = "Transparent WireGuard proxy tunnel to ${gatewayVm.name} MicroVM";
         after = [ "network-online.target" ];
         wants = [ "network-online.target" ];
         wantedBy = lib.optional vmCfg.useProxy "multi-user.target";
         unitConfig.ConditionPathExists = [
           "/run/wg-proxy-keys/private.key"
-          "/run/wg-proxy-keys/netproxy.pub"
+          "/run/wg-proxy-keys/gateway.pub"
         ];
         path = [
           guestPkgs.iproute2
@@ -199,8 +220,8 @@ let
           wg set wg-proxy \
             private-key /run/wg-proxy-keys/private.key \
             fwmark 51820 \
-            peer "$(cat /run/wg-proxy-keys/netproxy.pub)" \
-            endpoint "${wgServerVm.ip}:${toString wgPort}" \
+            peer "$(cat /run/wg-proxy-keys/gateway.pub)" \
+            endpoint "${gatewayVm.ip}:${toString gatewayPort}" \
             allowed-ips 0.0.0.0/0 \
             persistent-keepalive 25
           ip link set mtu 1420 up dev wg-proxy
@@ -222,22 +243,22 @@ let
     };
 in
 {
-  # Expose guest builders and shared guest constants to per-guest modules.
+  # Expose guest builders and shared guest constants to per-profile guest modules.
   config.prefs.microvmIsolation.lib = {
     inherit
       guestPkgs
       gateway
       subnet
-      wgSubnet
       wgPort
       wgKeyDir
       wgEnabled
-      wgServerVm
+      wgServerVms
       sshKeyDir
       ownerUid
       ownerHome
       sshKeys
       cjkFonts
+      mkVolumeLabel
       mkBaseGuest
       mkWgProxyClient
       ;
