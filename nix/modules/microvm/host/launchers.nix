@@ -393,28 +393,6 @@ let
     in
     lib.optional shouldBuildLauncher resolvedLauncher ++ [ desktop ];
 
-  vmCtl =
-    vmName:
-    pkgs.writeShellApplication {
-      name = "vm-${vmName}";
-      runtimeInputs = with pkgs; [ systemd ];
-      text = ''
-        action="''${1:-status}"
-        case "$action" in
-          start|stop|restart|status)
-            exec systemctl "$action" "microvm@${vmName}.service"
-            ;;
-          logs)
-            exec journalctl -u "microvm@${vmName}.service" -n 100 -f
-            ;;
-          *)
-            echo "Usage: vm-${vmName} {start|stop|restart|status|logs}" >&2
-            exit 1
-            ;;
-        esac
-      '';
-    };
-
   vmStatus = pkgs.writeShellApplication {
     name = "vm-status";
     runtimeInputs = with pkgs; [ systemd ];
@@ -597,7 +575,6 @@ in
           mkVmDesktopEntry
           mkVmApp
           vmAppSubmodule
-          vmCtl
           ;
       };
     }

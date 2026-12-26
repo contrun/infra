@@ -281,10 +281,7 @@ in
           ) enabledTailscaleVms;
 
           environment.systemPackages = lib.concatMap (
-            vm:
-            # Emit `vm-<name>` only when tailscale is the first role (avoids binary collisions on composed VMs).
-            lib.optional (vm.roles != [ ] && builtins.head vm.roles == "tailscale") (vmLib.vmCtl vm.name)
-            ++ [ (mkCliProxy vm) ]
+            vm: [ (mkCliProxy vm) ]
           ) enabledTailscaleVms;
         }
 

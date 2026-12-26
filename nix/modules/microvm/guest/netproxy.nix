@@ -340,10 +340,6 @@ in
           }
         ) enabledNetproxyVms
       );
-
-      environment.systemPackages = lib.concatMap (
-        vm: lib.optional (vm.roles != [ ] && builtins.head vm.roles == "netproxy") (vmLib.vmCtl vm.name)
-      ) enabledNetproxyVms;
     })
   ];
 }

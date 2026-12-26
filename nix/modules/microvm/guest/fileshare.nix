@@ -187,11 +187,5 @@ in
         vm: "d ${vm.fileshare.sharedDir} 0770 ${legacy.owner} ${legacy.ownerGroup} -"
       ) enabledFileshareVms
     );
-
-    environment.systemPackages = lib.mkIf hostCfg.enable (
-      lib.concatMap (
-        vm: lib.optional (vm.roles != [ ] && builtins.head vm.roles == "fileshare") (vmLib.vmCtl vm.name)
-      ) enabledFileshareVms
-    );
   };
 }
