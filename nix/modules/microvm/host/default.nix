@@ -8,6 +8,7 @@
 
 let
   cfg = config.prefs.microvmIsolation;
+  vmLib = cfg.lib;
   subnet = cfg.subnetPrefix;
   wgSubnetPrefix = cfg.wgProxy.subnetPrefix;
 
@@ -21,9 +22,9 @@ let
 
   # Deterministic build-time hostOctet allocator (range 10..249) using SHA-256 + linear probing.
   # - Any VM with an explicit `hostOctet != null` reserves its octet first.
-  # - Remaining VMs hash their instance name to an initial octet in 10..249 and probe linearly
-  #   if occupied, guaranteeing collision-free IDs while keeping existing VMs' IPs stable when
-  #   new instances are added or removed.
+  # - Primary role instances (where `name` matches one of its enabled `roles`) are allocated
+  #   before secondary instances so adding a new instance never displaces primary IPs on a
+  #   hash collision.
   hexCharToInt = c: {
     "0" = 0;
     "1" = 1;
@@ -64,11 +65,9 @@ let
     else
       candidate;
 
-  # Allocate primary instances (name == profile) before extra instances so adding a
-  # secondary instance never displaces a primary instance's octet on a hash collision.
   allocationOrder =
     let
-      isPrimary = name: cfg.vms.${name}.profile == name;
+      isPrimary = name: builtins.elem name cfg.vms.${name}.roles;
       primaries = builtins.filter isPrimary allVmNames;
       secondaries = builtins.filter (name: !(isPrimary name)) allVmNames;
     in
@@ -119,27 +118,19 @@ let
     else
       "vm-${builtins.substring 0 7 name}-${builtins.substring 0 4 (builtins.hashString "sha256" name)}";
 
-  # Profile definition submodule registered by each guest module under nix/modules/microvm/guest/.
-  profileSubmodule = lib.types.submodule {
-    options = {
-      defaults = lib.mkOption {
-        type = lib.types.attrsOf lib.types.raw;
-        default = { };
-        description = "Default VM option values (vcpu, mem, user, gpu, isolated, wgRole, useProxy, autostart, description, dependsOn) inherited by every instance of this profile.";
-      };
-      mkGuest = lib.mkOption {
-        type = lib.types.functionTo lib.types.raw;
-        description = "Function `{ vmCfg } -> microvm.vms.<name>` NixOS guest definition for an instance of this profile.";
-      };
-    };
+  # Monoidal integer type: explicit user overrides win by priority, while tied-priority
+  # role defaults (e.g. composing two roles on one VM) merge cleanly via `max`.
+  maxPositiveInt = lib.types.ints.positive // {
+    merge = _loc: defs: lib.foldl' lib.max 1 (map (d: d.value) defs);
   };
 
-  # Submodule defining the common schema for every MicroVM instance.
-  # Instance options automatically inherit defaults from `cfg.profiles.${profile}.defaults`.
-  vmSubmodule = lib.types.submodule (
+  # Base submodule for every MicroVM instance.
+  # Individual guest modules under `nix/modules/microvm/guest/` extend `options.prefs.microvmIsolation.vms`
+  # with their own typed role options (e.g. `netproxy.*`, `tailscale.*`, `browser.*`, `aidev.*`, `fileshare.*`)
+  # and append their guest NixOS module(s) to `guestModules`.
+  baseVmSubmodule = lib.types.submodule (
     { name, config, ... }:
     let
-      profileDefaults = (cfg.profiles.${config.profile} or { }).defaults or { };
       resolvedOctet = allocatedOctets.${name};
       gatewayVm =
         if config.wgRole == "client" && config.proxyGateway != null && (cfg.vms ? ${config.proxyGateway}) then
@@ -154,34 +145,34 @@ let
           default = name;
           description = "Unique instance name of the MicroVM.";
         };
-        profile = lib.mkOption {
-          type = lib.types.str;
-          default = name;
-          description = "Profile name from `prefs.microvmIsolation.profiles` defining this MicroVM's template (defaults to the instance name).";
-        };
         description = lib.mkOption {
-          type = lib.types.str;
-          default = profileDefaults.description or name;
+          type = lib.types.separatedString "; ";
+          default = name;
           description = "Human-readable description of the MicroVM.";
+        };
+        roles = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          description = "Enabled role names attached to this MicroVM (populated automatically by each enabled role module).";
         };
         enable = lib.mkOption {
           type = lib.types.bool;
-          default = profileDefaults.enable or true;
+          default = true;
           description = "Enable this MicroVM instance.";
         };
         autostart = lib.mkOption {
-          type = lib.types.bool;
-          default = profileDefaults.autostart or false;
+          type = lib.types.boolByOr;
+          default = false;
           description = "Start this MicroVM automatically on boot.";
         };
         vcpu = lib.mkOption {
-          type = lib.types.ints.positive;
-          default = profileDefaults.vcpu or 2;
+          type = maxPositiveInt;
+          default = 2;
           description = "Number of vCPUs allocated to this MicroVM.";
         };
         mem = lib.mkOption {
-          type = lib.types.ints.positive;
-          default = profileDefaults.mem or 1024;
+          type = maxPositiveInt;
+          default = 1024;
           description = "RAM ceiling (in MiB) allocated to this MicroVM (with free-page ballooning enabled).";
         };
         hostOctet = lib.mkOption {
@@ -223,12 +214,12 @@ let
         };
         user = lib.mkOption {
           type = lib.types.str;
-          default = profileDefaults.user or "user";
+          default = "user";
           description = "Default login / SSH user for this MicroVM.";
         };
         gpu = lib.mkOption {
-          type = lib.types.bool;
-          default = profileDefaults.gpu or false;
+          type = lib.types.boolByOr;
+          default = false;
           description = "Whether this MicroVM uses host GPU acceleration (provisions host Mesa shader cache directory).";
         };
         hypervisor = lib.mkOption {
@@ -238,12 +229,12 @@ let
             "crosvm"
             "kvmtool"
           ];
-          default = profileDefaults.hypervisor or "cloud-hypervisor";
+          default = "cloud-hypervisor";
           description = "Hypervisor running this MicroVM (determines VSOCK SSH transport: vsock-mux for cloud-hypervisor, native AF_VSOCK for qemu/crosvm/kvmtool).";
         };
         isolated = lib.mkOption {
           type = lib.types.bool;
-          default = profileDefaults.isolated or true;
+          default = true;
           description = "Enable L2 bridge port isolation (`bridgeConfig.Isolated = true`) on microbr0.";
         };
         wgRole = lib.mkOption {
@@ -252,16 +243,17 @@ let
             "server"
             "none"
           ];
-          default = profileDefaults.wgRole or "client";
+          default = "client";
           description = "Role of this MicroVM in the wg-proxy WireGuard mesh.";
+        };
+        wgPort = lib.mkOption {
+          type = lib.types.port;
+          default = cfg.wgProxy.port;
+          description = "UDP listen port for wg-proxy when `wgRole = \"server\"`.";
         };
         proxyGateway = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
-          default =
-            if config.wgRole == "client" then
-              (profileDefaults.proxyGateway or cfg.wgProxy.defaultGateway)
-            else
-              null;
+          default = if config.wgRole == "client" then cfg.wgProxy.defaultGateway else null;
           description = "Name of the wgRole='server' MicroVM instance that this client routes through (defaults to `wgProxy.defaultGateway`).";
         };
         wgSubnet = lib.mkOption {
@@ -287,32 +279,29 @@ let
           description = "Static IPv4 address of this MicroVM inside its wg-proxy WireGuard tunnel.";
         };
         useProxy = lib.mkOption {
-          type = lib.types.bool;
-          default = profileDefaults.useProxy or false;
+          type = lib.types.boolByOr;
+          default = false;
           description = "Auto-start wg-proxy on boot inside this MicroVM to route all traffic through `proxyGateway`. Toggleable live via `vm-proxy on|off <vm>`.";
         };
         proxyOnly = lib.mkOption {
           type = lib.types.bool;
-          default = profileDefaults.proxyOnly or false;
+          default = false;
           description = "Enforce a host-level killswitch blocking direct internet egress from this MicroVM so it can only reach the internet via its WireGuard gateway.";
         };
         dependsOn = lib.mkOption {
           type = lib.types.listOf lib.types.str;
-          default = lib.unique (
-            (profileDefaults.dependsOn or [ ])
-            ++ lib.optional (
-              cfg.wgProxy.enable
-              && config.wgRole == "client"
-              && (config.useProxy || config.proxyOnly)
-              && config.proxyGateway != null
-            ) config.proxyGateway
-          );
+          default = lib.optional (
+            cfg.wgProxy.enable
+            && config.wgRole == "client"
+            && (config.useProxy || config.proxyOnly)
+            && config.proxyGateway != null
+          ) config.proxyGateway;
           description = "Other MicroVM instance names that must be enabled (validated at build time) and started before this MicroVM (enforced via systemd wants/after).";
         };
-        settings = lib.mkOption {
-          type = lib.types.attrsOf lib.types.raw;
-          default = { };
-          description = "Per-instance profile-specific configuration overrides (e.g. `singBoxConfigDir`, `localForwardPort`, `downloadsDir`, `workspaceDir`, `dnsDomains`, `apps`).";
+        guestModules = lib.mkOption {
+          type = lib.types.listOf lib.types.raw;
+          default = [ ];
+          description = "Guest NixOS modules merged into `microvm.vms.<name>.config` (populated by enabled role modules and optionally extended per instance).";
         };
       };
     }
@@ -413,16 +402,15 @@ in
       };
     };
 
-    profiles = lib.mkOption {
-      type = lib.types.attrsOf profileSubmodule;
-      default = { };
-      description = "Registry of reusable MicroVM profiles. Each module under `nix/modules/microvm/guest/` registers a profile here that can be instantiated multiple times in `prefs.microvmIsolation.vms`.";
-    };
-
     vms = lib.mkOption {
-      type = lib.types.attrsOf vmSubmodule;
+      type = lib.types.attrsOf baseVmSubmodule;
       default = { };
-      description = "Registry of MicroVM instances. Set `profile = \"<profileName>\"` (defaults to the instance name) to instantiate any profile with custom `settings` or resource overrides.";
+      description = ''
+        Registry of compartmentalized MicroVM instances.
+        Each guest module under `nix/modules/microvm/guest/` extends this submodule with its own
+        typed role options (e.g. `netproxy.enable`, `tailscale.enable`, `browser.enable`,
+        `aidev.enable`, `fileshare.enable`), which can be instantiated multiple times or composed.
+      '';
     };
 
     lib = lib.mkOption {
@@ -439,7 +427,7 @@ in
       # (so non-microvm hosts remain unaffected even though the host module is imported).
       microvm.host.enable = lib.mkDefault cfg.enable;
 
-      # Validate profiles, dependency graph, uniqueness, and WireGuard gateway assignments at build time.
+      # Validate dependency graph, uniqueness, and WireGuard gateway assignments at build time.
       assertions = lib.optionals cfg.enable (
         [
           (assertUnique "octet" enabledVms)
@@ -452,10 +440,6 @@ in
         ++ lib.concatMap (
           vm:
           [
-            {
-              assertion = cfg.profiles ? ${vm.profile};
-              message = "prefs.microvmIsolation.vms.${vm.name}: unknown profile '${vm.profile}'. Available profiles: ${lib.concatStringsSep ", " (builtins.attrNames cfg.profiles)}.";
-            }
             {
               assertion = !(hasCycleFrom [ ] vm.name);
               message = "prefs.microvmIsolation.vms.${vm.name}: cyclic dependency detected in dependsOn (${lib.concatStringsSep ", " vm.dependsOn}).";
@@ -479,13 +463,24 @@ in
         ) enabledVms
       );
 
-      # Instantiate every enabled MicroVM from its registered profile.
+      # Instantiate every enabled MicroVM by composing the shared guest baseline,
+      # optional wg-proxy client, and all guest modules contributed by its enabled roles.
       microvm.vms = lib.mkIf cfg.enable (
         builtins.listToAttrs (
           map (vm: {
             name = vm.name;
-            value = cfg.profiles.${vm.profile}.mkGuest { vmCfg = vm; };
-          }) (builtins.filter (vm: cfg.profiles ? ${vm.profile}) enabledVms)
+            value = {
+              pkgs = vmLib.guestPkgs;
+              inherit (vm) autostart;
+              config = {
+                imports = [
+                  (vmLib.mkBaseGuest { vmCfg = vm; })
+                  (vmLib.mkWgProxyClient vm)
+                ]
+                ++ vm.guestModules;
+              };
+            };
+          }) enabledVms
         )
       );
 

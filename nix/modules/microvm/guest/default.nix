@@ -111,7 +111,7 @@ let
           enable = true;
           backend = "headless";
           vulkan = "venus";
-          hostmem = gpuHostmem;
+          hostmem = lib.mkOptionDefault gpuHostmem;
         };
       };
 
@@ -176,7 +176,7 @@ let
           cfg.vms.${vmCfg.proxyGateway}
         else
           null;
-      gatewayPort = if gatewayVm != null then (gatewayVm.settings.wgPort or wgPort) else wgPort;
+      gatewayPort = if gatewayVm != null then gatewayVm.wgPort else wgPort;
     in
     lib.optionalAttrs (gatewayVm != null) {
       microvm.shares = [

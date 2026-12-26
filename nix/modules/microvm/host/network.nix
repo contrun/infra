@@ -128,7 +128,7 @@ in
             map (
               srv:
               let
-                srvPort = srv.settings.wgPort or wg.port;
+                srvPort = srv.wgPort;
                 hostTunnelIp = "${srv.wgSubnet}.2";
                 otherHostUnits = map (o: "${hostWgServiceName o.name}.service") (
                   builtins.filter (o: o.name != srv.name) wgServerVms

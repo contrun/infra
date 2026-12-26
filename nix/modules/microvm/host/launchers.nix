@@ -297,6 +297,55 @@ let
         desktop-file-validate "$out/share/applications/${desktopId}.desktop"
       '';
 
+  # Shared typed submodule for GUI app entries passed to `mkVmApp` (used by `browser.apps`, `aidev.apps`, etc.).
+  vmAppSubmodule = lib.types.submodule {
+    options = {
+      pkg = lib.mkOption {
+        type = lib.types.package;
+        description = "Host package providing the upstream `.desktop` file and icons.";
+      };
+      desktopId = lib.mkOption {
+        type = lib.types.str;
+        description = "Output `.desktop` ID and non-colliding icon stem.";
+      };
+      binName = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional per-app CLI launcher binary name.";
+      };
+      lockedCommand = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Fixed command always executed inside the VM (all user arguments are passed to it).";
+      };
+      defaultCommand = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Default command invoked inside the VM when no arguments are passed.";
+      };
+      desktopFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Upstream `.desktop` filename inside `pkg/share/applications/`.";
+      };
+      desktopName = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Display name shown in the host application launcher.";
+      };
+      nameSuffix = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional suffix appended to the upstream desktop name (defaults to `\" (vm <vmName>)\"`).";
+      };
+      extraKeywords = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = "Additional search keywords merged into the `.desktop` entry.";
+      };
+    };
+  };
+
   # Convenience wrapper combining a GUI MicroVM launcher (optional per-app CLI) and
   # a host `.desktop` entry for any package (e.g. firefox-devedition, chromium, zotero).
   mkVmApp =
@@ -370,11 +419,17 @@ let
     name = "vm-status";
     runtimeInputs = with pkgs; [ systemd ];
     text = ''
-      printf "%-18s %-12s %-15s %s\n" "INSTANCE" "PROFILE" "IP" "STATE"
-      ${lib.concatMapStringsSep "\n" (vm: ''
-        state=$(systemctl is-active "microvm@${vm.name}.service" 2>/dev/null || true)
-        printf "%-18s %-12s %-15s %s\n" ${lib.escapeShellArg vm.name} ${lib.escapeShellArg vm.profile} ${lib.escapeShellArg vm.ip} "$state"
-      '') enabledVms}
+      printf "%-18s %-18s %-15s %s\n" "INSTANCE" "ROLES" "IP" "STATE"
+      ${lib.concatMapStringsSep "\n" (
+        vm:
+        let
+          roleLabel = if vm.roles == [ ] then "custom" else lib.concatStringsSep "," vm.roles;
+        in
+        ''
+          state=$(systemctl is-active "microvm@${vm.name}.service" 2>/dev/null || true)
+          printf "%-18s %-18s %-15s %s\n" ${lib.escapeShellArg vm.name} ${lib.escapeShellArg roleLabel} ${lib.escapeShellArg vm.ip} "$state"
+        ''
+      ) enabledVms}
     '';
   };
 
@@ -534,13 +589,14 @@ in
 {
   config = lib.mkMerge [
     {
-      # Expose reusable launcher/desktop-wrapper helpers to per-VM profile modules.
+      # Expose reusable launcher/desktop-wrapper helpers to per-VM role modules.
       prefs.microvmIsolation.lib = {
         inherit
           mkEnsureVmSnippet
           mkVmGuiLauncher
           mkVmDesktopEntry
           mkVmApp
+          vmAppSubmodule
           vmCtl
           ;
       };

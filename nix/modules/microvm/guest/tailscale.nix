@@ -6,188 +6,238 @@
 }:
 
 let
-  cfg = config.prefs.microvmIsolation;
-  vmLib = cfg.lib;
+  hostCfg = config.prefs.microvmIsolation;
+  hostName = config.networking.hostName;
+  vmLib = hostCfg.lib;
   guestPkgs = vmLib.guestPkgs;
 
-  resolveSettings =
+  enabledTailscaleVms = builtins.filter (vm: vm.enable && vm.tailscale.enable) (
+    builtins.attrValues hostCfg.vms
+  );
+  hostRoutingVms = builtins.filter (vm: vm.tailscale.routeHostTraffic) enabledTailscaleVms;
+  cliNames = map (vm: vm.tailscale.cliName) enabledTailscaleVms;
+
+  mkTailscaleGuest =
     vmCfg:
     let
-      s = vmCfg.settings;
-      isDefault = vmCfg.name == "tailscale";
+      ts = vmCfg.tailscale;
     in
     {
-      routeHostTraffic = s.routeHostTraffic or isDefault;
-      dnsDomains = s.dnsDomains or (if isDefault then cfg.tailscale.dnsDomains else [ ]);
-      extraRoutes = s.extraRoutes or (if isDefault then cfg.tailscale.extraRoutes else [ ]);
-      disableTaildrop = s.disableTaildrop or cfg.tailscale.disableTaildrop;
-      cliName = s.cliName or vmCfg.name;
-      varVolumeSize = s.varVolumeSize or 256;
-    };
+      microvm.volumes = [
+        {
+          image =
+            if vmCfg.name == "tailscale" then "tailscale-var.img" else "${vmCfg.name}-tailscale.img";
+          label = vmLib.mkVolumeLabel (
+            if vmCfg.name == "tailscale" then "tailscale-var" else "${vmCfg.name}-ts"
+          );
+          mountPoint = "/var/lib/tailscale";
+          size = ts.varVolumeSize;
+        }
+      ];
 
-  enabledTailscaleVms = builtins.filter (vm: vm.enable && vm.profile == "tailscale") (
-    builtins.attrValues cfg.vms
-  );
-  hostRoutingVms = builtins.filter (vm: (resolveSettings vm).routeHostTraffic) enabledTailscaleVms;
-  cliNames = map (vm: (resolveSettings vm).cliName) enabledTailscaleVms;
+      networking.nftables.enable = true;
+
+      services.tailscale = {
+        enable = true;
+        useRoutingFeatures = "both";
+        openFirewall = true;
+        disableTaildrop = ts.disableTaildrop;
+        extraSetFlags = [
+          "--hostname"
+          ts.hostname
+        ];
+      };
+
+      # Ensure guest systemd-networkd leaves tailscale0 unmanaged (mkBaseGuest uses
+      # systemd.network.enable rather than networking.useNetworkd).
+      systemd.network.networks."50-tailscale" = {
+        matchConfig.Name = "tailscale0";
+        linkConfig = {
+          Unmanaged = true;
+          ActivationPolicy = "manual";
+        };
+      };
+
+      # Defense-in-depth systemd sandboxing for tailscaled inside the MicroVM.
+      systemd.services.tailscaled.serviceConfig = {
+        ProtectHome = true;
+        PrivateTmp = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        LockPersonality = true;
+      };
+
+      # Restrict SSH strictly to the host gateway (10.177.0.1) so neither other VMs
+      # nor Tailscale peers can reach the VM's sshd.
+      services.openssh.openFirewall = lib.mkDefault false;
+
+      networking.firewall = {
+        enable = lib.mkDefault true;
+        checkReversePath = lib.mkDefault "loose";
+        filterForward = lib.mkDefault true;
+
+        extraInputRules = ''
+          ip saddr ${vmLib.gateway} tcp dport 22 accept comment "Allow host SSH to ${vmCfg.name} VM"
+        '';
+
+        # Forward ONLY host-originated outbound traffic into tailscale0 (including
+        # MagicDNS queries to 100.100.100.100) and stateful return packets back to host.
+        extraForwardRules = ''
+          ip saddr ${vmLib.gateway} oifname "tailscale0" accept comment "Allow host outbound to Tailscale network and MagicDNS"
+          iifname "tailscale0" ip daddr ${vmLib.gateway} ct state established,related accept comment "Allow Tailscale replies back to host"
+        '';
+      };
+
+      # Masquerade host traffic leaving tailscale0 to this VM's Tailscale IP so remote
+      # Tailscale peers and Quad100 MagicDNS route replies back cleanly.
+      # NOTE: Do NOT name this table `ts-nat` (or `ts-filter`), as tailscaled's startup
+      # cleanup explicitly deletes tables with those reserved names.
+      networking.nftables.tables.host-tailscale-nat = {
+        family = "ip";
+        content = ''
+          chain postrouting {
+            type nat hook postrouting priority srcnat; policy accept;
+            ip saddr ${vmLib.gateway} oifname "tailscale0" masquerade
+          }
+        '';
+      };
+
+      environment.systemPackages = with guestPkgs; [
+        tailscale
+        iproute2
+        nftables
+      ];
+    };
 in
 {
-  options.prefs.microvmIsolation.tailscale = {
-    dnsDomains = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ "~ts.net" ];
-      example = [
-        "tailnet-name.ts.net"
-        "~ts.net"
-      ];
-      description = ''
-        Default MagicDNS search and routing domains configured on the host's microbr0 interface
-        pointing to 100.100.100.100 (with DNSDefaultRoute=false so non-Tailscale DNS is untouched).
-        Override per instance via `settings.dnsDomains`.
-      '';
+  options.prefs.microvmIsolation = {
+    tailscale = {
+      hostname = lib.mkOption {
+        type = lib.types.str;
+        default = "${hostName}-vm";
+        description = "Default Tailscale machine hostname for the primary `tailscale` MicroVM. Override per instance via `vms.<name>.tailscale.hostname`.";
+      };
+
+      dnsDomains = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ "~ts.net" ];
+        example = [
+          "tailnet-name.ts.net"
+          "~ts.net"
+        ];
+        description = ''
+          Default MagicDNS search and routing domains configured on the host's microbr0 interface
+          pointing to 100.100.100.100 (with DNSDefaultRoute=false so non-Tailscale DNS is untouched).
+          Override per instance via `vms.<name>.tailscale.dnsDomains`.
+        '';
+      };
+
+      extraRoutes = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "10.20.0.0/16" ];
+        description = "Additional IPv4 CIDR subnets (e.g. Tailscale subnet-router routes) routed from the host through the default `tailscale` MicroVM. Override per instance via `vms.<name>.tailscale.extraRoutes`.";
+      };
+
+      disableTaildrop = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Disable Taildrop file receiving inside `tailscale` MicroVMs to reduce attack surface.";
+      };
     };
 
-    extraRoutes = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ ];
-      example = [ "10.20.0.0/16" ];
-      description = "Additional IPv4 CIDR subnets (e.g. Tailscale subnet-router routes) routed from the host through the default `tailscale` MicroVM. Override per instance via `settings.extraRoutes`.";
-    };
+    # Extend `vms.<name>` with typed, discoverable `tailscale.*` role options.
+    # Multiple instances can connect to separate tailnets (at most one may set
+    # `tailscale.routeHostTraffic = true` for the host's 100.64.0.0/10 route).
+    vms = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule (
+          { name, config, ... }:
+          let
+            isDefault = name == "tailscale";
+          in
+          {
+            options.tailscale = {
+              enable = lib.mkEnableOption "hardened Tailscale VPN gateway role";
 
-    disableTaildrop = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Disable Taildrop file receiving inside `tailscale` profile MicroVMs to reduce attack surface.";
+              hostname = lib.mkOption {
+                type = lib.types.str;
+                default =
+                  if isDefault then
+                    hostCfg.tailscale.hostname
+                  else
+                    "${hostName}-${name}";
+                description = "Tailscale node hostname set via `tailscale set --hostname`.";
+              };
+
+              routeHostTraffic = lib.mkOption {
+                type = lib.types.bool;
+                default = isDefault;
+                description = "Route host Tailscale CGNAT (`100.64.0.0/10`) and MagicDNS (`100.100.100.100`) traffic through this MicroVM (at most one enabled instance may set true).";
+              };
+
+              dnsDomains = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = if isDefault then hostCfg.tailscale.dnsDomains else [ ];
+                description = "MagicDNS search and routing domains configured on host `microbr0` when `routeHostTraffic = true`.";
+              };
+
+              extraRoutes = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = if isDefault then hostCfg.tailscale.extraRoutes else [ ];
+                description = "Additional IPv4 CIDR subnets routed from the host through this MicroVM.";
+              };
+
+              disableTaildrop = lib.mkOption {
+                type = lib.types.bool;
+                default = hostCfg.tailscale.disableTaildrop;
+                description = "Disable Taildrop file receiving inside this MicroVM.";
+              };
+
+              cliName = lib.mkOption {
+                type = lib.types.str;
+                default = name;
+                description = "Host CLI wrapper binary name forwarding `tailscale` subcommands into this MicroVM.";
+              };
+
+              varVolumeSize = lib.mkOption {
+                type = lib.types.ints.positive;
+                default = 256;
+                description = "Persistent ext4 volume size (in MiB) mounted at `/var/lib/tailscale`.";
+              };
+            };
+
+            config = lib.mkIf config.tailscale.enable {
+              roles = [ "tailscale" ];
+              description = lib.mkDefault "tailscale (hardened Tailscale VPN gateway)";
+              autostart = lib.mkDefault true;
+              vcpu = lib.mkDefault 2;
+              mem = lib.mkDefault 512;
+              user = lib.mkDefault "root";
+              isolated = lib.mkDefault true;
+              wgRole = lib.mkDefault "none";
+              useProxy = lib.mkDefault false;
+              guestModules = [ (mkTailscaleGuest config) ];
+            };
+          }
+        )
+      );
     };
   };
 
   config = lib.mkMerge [
     {
-      # Reusable `tailscale` profile: hardened Cloud-Hypervisor MicroVM isolating root `tailscaled`.
-      # Multiple instances can connect to separate tailnets (set `settings.extraRoutes` for subnet
-      # routing; at most one instance may set `settings.routeHostTraffic = true` for 100.64.0.0/10).
-      prefs.microvmIsolation.profiles.tailscale = {
-        defaults = {
-          description = "tailscale (hardened Tailscale VPN gateway)";
-          autostart = true;
-          vcpu = 2;
-          mem = 512;
-          user = "root";
-          isolated = true;
-          wgRole = "none";
-          useProxy = false;
-        };
-
-        mkGuest =
-          { vmCfg }:
-          let
-            s = resolveSettings vmCfg;
-          in
-          {
-            pkgs = guestPkgs;
-            inherit (vmCfg) autostart;
-
-            config = lib.mkMerge [
-              (vmLib.mkBaseGuest {
-                inherit vmCfg;
-                extraVolumes = [
-                  {
-                    image = "${vmCfg.name}-var.img";
-                    label = vmLib.mkVolumeLabel "${vmCfg.name}-var";
-                    mountPoint = "/var/lib/tailscale";
-                    size = s.varVolumeSize;
-                  }
-                ];
-              })
-              {
-                networking.nftables.enable = true;
-
-                services.tailscale = {
-                  enable = true;
-                  useRoutingFeatures = "both";
-                  openFirewall = true;
-                  disableTaildrop = s.disableTaildrop;
-                };
-
-                # Ensure guest systemd-networkd leaves tailscale0 unmanaged (mkBaseGuest uses
-                # systemd.network.enable rather than networking.useNetworkd).
-                systemd.network.networks."50-tailscale" = {
-                  matchConfig.Name = "tailscale0";
-                  linkConfig = {
-                    Unmanaged = true;
-                    ActivationPolicy = "manual";
-                  };
-                };
-
-                # Defense-in-depth systemd sandboxing for tailscaled inside the MicroVM.
-                systemd.services.tailscaled.serviceConfig = {
-                  ProtectHome = true;
-                  PrivateTmp = true;
-                  ProtectKernelModules = true;
-                  ProtectControlGroups = true;
-                  LockPersonality = true;
-                };
-
-                # Restrict SSH strictly to the host gateway (10.177.0.1) so neither other VMs
-                # nor Tailscale peers can reach the VM's sshd.
-                services.openssh.openFirewall = false;
-
-                networking.firewall = {
-                  enable = true;
-                  checkReversePath = "loose";
-                  filterForward = true;
-
-                  extraInputRules = ''
-                    ip saddr ${vmLib.gateway} tcp dport 22 accept comment "Allow host SSH to ${vmCfg.name} VM"
-                  '';
-
-                  # Forward ONLY host-originated outbound traffic into tailscale0 (including
-                  # MagicDNS queries to 100.100.100.100) and stateful return packets back to host.
-                  extraForwardRules = ''
-                    ip saddr ${vmLib.gateway} oifname "tailscale0" accept comment "Allow host outbound to Tailscale network and MagicDNS"
-                    iifname "tailscale0" ip daddr ${vmLib.gateway} ct state established,related accept comment "Allow Tailscale replies back to host"
-                  '';
-                };
-
-                # Masquerade host traffic leaving tailscale0 to this VM's Tailscale IP so remote
-                # Tailscale peers and Quad100 MagicDNS route replies back cleanly.
-                # NOTE: Do NOT name this table `ts-nat` (or `ts-filter`), as tailscaled's startup
-                # cleanup explicitly deletes tables with those reserved names.
-                networking.nftables.tables.host-tailscale-nat = {
-                  family = "ip";
-                  content = ''
-                    chain postrouting {
-                      type nat hook postrouting priority srcnat; policy accept;
-                      ip saddr ${vmLib.gateway} oifname "tailscale0" masquerade
-                    }
-                  '';
-                };
-
-                environment.systemPackages = with guestPkgs; [
-                  tailscale
-                  iproute2
-                  nftables
-                ];
-              }
-            ];
-          };
-      };
-
-      # Default single `tailscale` instance (inherits all defaults from `profiles.tailscale`).
-      prefs.microvmIsolation.vms.tailscale.profile = lib.mkDefault "tailscale";
+      # Default single `tailscale` instance.
+      prefs.microvmIsolation.vms.tailscale.tailscale.enable = lib.mkDefault true;
     }
 
-    (lib.mkIf cfg.enable (
+    (lib.mkIf hostCfg.enable (
       let
         primaryTsVm = if hostRoutingVms == [ ] then null else builtins.head hostRoutingVms;
-        primaryTsSettings = if primaryTsVm == null then null else resolveSettings primaryTsVm;
         mkCliProxy =
           vmCfg:
-          let
-            s = resolveSettings vmCfg;
-          in
           pkgs.writeShellApplication {
-            name = s.cliName;
+            name = vmCfg.tailscale.cliName;
             runtimeInputs = with pkgs; [
               systemd
               openssh
@@ -214,11 +264,11 @@ in
           assertions = [
             {
               assertion = builtins.length hostRoutingVms <= 1;
-              message = "prefs.microvmIsolation.vms (profile='tailscale'): at most one enabled tailscale instance may set settings.routeHostTraffic = true (found: ${lib.concatMapStringsSep ", " (vm: vm.name) hostRoutingVms}).";
+              message = "prefs.microvmIsolation.vms: at most one enabled tailscale instance may set tailscale.routeHostTraffic = true (found: ${lib.concatMapStringsSep ", " (vm: vm.name) hostRoutingVms}).";
             }
             {
               assertion = builtins.length cliNames == builtins.length (lib.unique cliNames);
-              message = "prefs.microvmIsolation.vms (profile='tailscale'): duplicate settings.cliName detected across enabled tailscale instances.";
+              message = "prefs.microvmIsolation.vms: duplicate tailscale.cliName detected across enabled tailscale instances.";
             }
           ];
 
@@ -227,13 +277,15 @@ in
             map (cidr: {
               Destination = cidr;
               Gateway = vm.ip;
-            }) (resolveSettings vm).extraRoutes
+            }) vm.tailscale.extraRoutes
           ) enabledTailscaleVms;
 
-          environment.systemPackages = lib.concatMap (vm: [
-            (vmLib.vmCtl vm.name)
-            (mkCliProxy vm)
-          ]) enabledTailscaleVms;
+          environment.systemPackages = lib.concatMap (
+            vm:
+            # Emit `vm-<name>` only when tailscale is the first role (avoids binary collisions on composed VMs).
+            lib.optional (vm.roles != [ ] && builtins.head vm.roles == "tailscale") (vmLib.vmCtl vm.name)
+            ++ [ (mkCliProxy vm) ]
+          ) enabledTailscaleVms;
         }
 
         (lib.mkIf (primaryTsVm != null) {
@@ -247,7 +299,7 @@ in
           # ensures instant IPv4 fallback on dual-stack uplinks.
           systemd.network.networks."30-microbr0" = {
             dns = [ "100.100.100.100" ];
-            domains = primaryTsSettings.dnsDomains;
+            domains = primaryTsVm.tailscale.dnsDomains;
             networkConfig.DNSDefaultRoute = false;
             routes = [
               {
