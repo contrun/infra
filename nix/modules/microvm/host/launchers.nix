@@ -126,7 +126,7 @@ let
       vmName,
       desktopFile ? null,
       desktopName ? null,
-      nameSuffix ? " (MicroVM)",
+      nameSuffix ? " (vm ${vmName})",
       extraKeywords ? [ ],
     }:
     let
@@ -182,6 +182,8 @@ let
             candidates = sorted(apps_dir.glob("*.desktop"))
             if not candidates:
                 raise SystemExit(f"No .desktop files found in {apps_dir}")
+            if len(candidates) > 1:
+                raise SystemExit(f"Multiple desktop files found in {apps_dir}: {candidates}")
             src_desktop = candidates[0]
 
         lines = src_desktop.read_text(encoding="utf-8").splitlines()
@@ -306,7 +308,7 @@ let
       defaultCommand ? null,
       desktopFile ? null,
       desktopName ? null,
-      nameSuffix ? " (MicroVM)",
+      nameSuffix ? " (vm ${vmName})",
       extraKeywords ? [ ],
     }:
     let

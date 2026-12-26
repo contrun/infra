@@ -29,35 +29,13 @@ let
         s.apps or [
           {
             pkg = pkgs.firefox-devedition;
-            desktopId = "vm-${vmCfg.name}";
-            usePrimaryLauncher = true;
-            desktopFile = "firefox-devedition.desktop";
-            desktopName =
-              if isDefault then
-                "VM Browser (Firefox Developer Edition)"
-              else
-                "[${vmCfg.name}] Firefox Developer Edition";
-            extraKeywords = [
-              "vm-${vmCfg.name}"
-              vmCfg.name
-              "browser"
-              "firefox"
-            ];
+            desktopId = if isDefault then "vm-firefox" else "vm-${vmCfg.name}-firefox";
+            defaultCommand = "firefox-devedition";
           }
           {
             pkg = pkgs.chromium;
             desktopId = if isDefault then "vm-chromium" else "vm-${vmCfg.name}-chromium";
-            binName = if isDefault then "vm-chromium" else "vm-${vmCfg.name}-chromium";
             defaultCommand = "chromium";
-            desktopFile = "chromium-browser.desktop";
-            desktopName = if isDefault then "VM Chromium" else "[${vmCfg.name}] Chromium";
-            extraKeywords = [
-              (if isDefault then "vm-chromium" else "vm-${vmCfg.name}-chromium")
-              vmCfg.name
-              "browser"
-              "chromium"
-              "chrome"
-            ];
           }
         ];
     };
