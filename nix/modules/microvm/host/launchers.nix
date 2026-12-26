@@ -130,6 +130,7 @@ let
       desktopName ? null,
       nameSuffix ? " (vm ${vmName})",
       extraKeywords ? [ ],
+      stripCommand ? false,
     }:
     let
       launcherBin = lib.getExe launcher;
@@ -158,6 +159,7 @@ let
           DESKTOP_NAME = if desktopName == null then "" else desktopName;
           NAME_SUFFIX = nameSuffix;
           EXTRA_KEYWORDS = lib.concatStringsSep ";" allKeywords;
+          STRIP_COMMAND = if stripCommand then "1" else "0";
         };
       }
       ''
@@ -173,6 +175,7 @@ let
         desktop_name = os.environ["DESKTOP_NAME"]
         name_suffix = os.environ["NAME_SUFFIX"]
         extra_keywords = [k for k in os.environ["EXTRA_KEYWORDS"].split(";") if k]
+        strip_command = os.environ["STRIP_COMMAND"] == "1"
         out_dir = pathlib.Path(os.environ["out"])
 
         apps_dir = src_pkg / "share" / "applications"
@@ -217,9 +220,14 @@ let
                             installed_icon = True
 
         store_bin_re = re.compile(r'^"?/nix/store/[^/\s]+/bin/([^/\s"]+)"?(.*)$')
+        first_token_re = re.compile(r'^(?:"[^"]*"|\S+)(?:\s+(.*))?$')
 
         def rewrite_exec(val: str) -> str:
             val = val.strip()
+            if strip_command:
+                m = first_token_re.match(val)
+                rest = (m.group(1) or "").strip() if m else ""
+                return f"{launcher_bin} {rest}".strip()
             m = store_bin_re.match(val)
             if m:
                 val = f"{m.group(1)}{m.group(2)}"
@@ -297,7 +305,7 @@ let
         desktop-file-validate "$out/share/applications/${desktopId}.desktop"
       '';
 
-  # Shared typed submodule for GUI app entries passed to `mkVmApp` (used by `browser.apps`, `aidev.apps`, etc.).
+  # Shared typed submodule for GUI app entries passed to `mkVmApp` (used by `gui.apps`).
   vmAppSubmodule = lib.types.submodule {
     options = {
       pkg = lib.mkOption {
@@ -389,6 +397,7 @@ let
           extraKeywords
           ;
         launcher = resolvedLauncher;
+        stripCommand = shouldBuildLauncher && lockedCommand != null;
       };
     in
     lib.optional shouldBuildLauncher resolvedLauncher ++ [ desktop ];

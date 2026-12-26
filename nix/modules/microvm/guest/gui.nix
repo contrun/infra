@@ -1,7 +1,6 @@
 {
   config,
   lib,
-  pkgs,
   ...
 }:
 
@@ -11,24 +10,29 @@ let
   vmLib = hostCfg.lib;
   guestPkgs = vmLib.guestPkgs;
 
-  enabledBrowserVms = builtins.filter (vm: vm.enable && vm.browser.enable) (
+  # Priority 1100 sits cleanly between base VM defaults (1500 / mkOptionDefault)
+  # and specialized roles or app definitions (1000 / lib.mkDefault) as well as
+  # direct host overrides (100).
+  mkRoleDefault = lib.mkOverride 1100;
+
+  enabledGuiVms = builtins.filter (vm: vm.enable && vm.gui.enable) (
     builtins.attrValues hostCfg.vms
   );
 
-  mkBrowserGuest =
+  mkGuiGuest =
     vmCfg:
     let
-      br = vmCfg.browser;
+      g = vmCfg.gui;
     in
     {
       microvm = {
-        graphics.hostmem = lib.mkDefault br.gpuHostmem;
+        graphics.hostmem = lib.mkDefault g.gpuHostmem;
 
-        shares = [
+        shares = lib.optionals (g.downloadsDir != null) [
           {
             proto = "virtiofs";
-            tag = "browser-downloads";
-            source = br.downloadsDir;
+            tag = "gui-downloads";
+            source = g.downloadsDir;
             mountPoint = "/home/${vmCfg.user}/Downloads";
             readOnly = false;
           }
@@ -39,7 +43,7 @@ let
             image = "${vmCfg.name}-home.img";
             label = vmLib.mkVolumeLabel "${vmCfg.name}-home";
             mountPoint = "/home/${vmCfg.user}";
-            size = br.homeVolumeSize;
+            size = g.homeVolumeSize;
           }
         ];
       };
@@ -64,7 +68,7 @@ let
         "d /home/${vmCfg.user}/.config 0750 ${vmCfg.user} users -"
       ];
 
-      # Hardware-accelerated OpenGL (Zink on Venus) + Vulkan (Venus) + DMABUF for waypipe & browsers.
+      # Hardware-accelerated OpenGL (Zink on Venus) + Vulkan (Venus) + DMABUF for waypipe & GUI apps.
       hardware.graphics.enable = true;
       programs.dconf.enable = true;
 
@@ -98,41 +102,28 @@ let
           wl-clipboard
           xdg-utils
           vulkan-tools
-          firefox-devedition
-          chromium
-          zathura
         ])
-        ++ (br.extraPackages guestPkgs);
+        ++ (g.extraPackages guestPkgs);
 
       networking.firewall.allowedTCPPorts = [ 22 ];
     };
 in
 {
-  # Extend `vms.<name>` with typed, discoverable `browser.*` role options.
-  # Instantiate multiple isolated browser compartments cleanly, e.g.:
-  #   prefs.microvmIsolation.vms.browser-work = {
-  #     browser.enable = true;
-  #     proxyGateway = "netproxy-us";
-  #   };
+  # Extend `vms.<name>` with typed, composable `gui.*` role options.
+  # This module defines only the reusable role (no default VM instances); concrete
+  # app VMs are instantiated in `gui-apps.nix` or composed by specialized roles such as `aidev.nix`.
   options.prefs.microvmIsolation.vms = lib.mkOption {
     type = lib.types.attrsOf (
       lib.types.submodule (
         { name, config, ... }:
-        let
-          isDefault = name == "browser";
-        in
         {
-          options.browser = {
-            enable = lib.mkEnableOption "GPU-accelerated isolated web browser role (waypipe over VSOCK)";
+          options.gui = {
+            enable = lib.mkEnableOption "GPU-accelerated isolated GUI role (waypipe over VSOCK)";
 
             downloadsDir = lib.mkOption {
-              type = lib.types.str;
-              default =
-                if isDefault then
-                  "${vmLib.ownerHome}/Downloads/browser-vm"
-                else
-                  "${vmLib.ownerHome}/Downloads/${name}-vm";
-              description = "Host directory shared read-write at `/home/<user>/Downloads` inside this VM.";
+              type = lib.types.nullOr lib.types.str;
+              default = "${vmLib.ownerHome}/Downloads/${name}-vm";
+              description = "Host directory shared read-write at `/home/<user>/Downloads` inside this VM, or `null` to disable.";
             };
 
             homeVolumeSize = lib.mkOption {
@@ -143,13 +134,13 @@ in
 
             gpuHostmem = lib.mkOption {
               type = lib.types.str;
-              default = "2G";
+              default = "1G";
               description = "QEMU virtio-gpu-gl hostmem size for Venus Vulkan DMABUF allocations.";
             };
 
             defaultCommand = lib.mkOption {
-              type = lib.types.str;
-              default = "firefox-devedition";
+              type = lib.types.nullOr lib.types.str;
+              default = null;
               description = "Default GUI command launched by `vm-<name>-gui` when invoked without arguments.";
             };
 
@@ -157,42 +148,29 @@ in
               type = lib.types.functionTo (lib.types.listOf lib.types.package);
               default = _: [ ];
               example = lib.literalExpression "pkgs: [ pkgs.zotero ]";
-              description = "Function `guestPkgs -> [ packages ]` adding extra packages inside this browser VM.";
+              description = "Function `guestPkgs -> [ packages ]` adding packages inside this GUI VM.";
             };
 
             apps = lib.mkOption {
               type = lib.types.listOf vmLib.vmAppSubmodule;
-              default = [
-                rec {
-                  pkg = pkgs.firefox-devedition;
-                  desktopId = if isDefault then "vm-firefox" else "vm-firefox-${name}";
-                  lockedCommand = "firefox-devedition";
-                  binName = desktopId;
-                }
-                rec {
-                  pkg = pkgs.chromium;
-                  desktopId = if isDefault then "vm-chromium" else "vm-chromium-${name}";
-                  lockedCommand = "chromium";
-                  binName = desktopId;
-                }
-              ];
+              default = [ ];
               description = "Host `.desktop` entries and CLI wrappers for GUI applications inside this VM.";
             };
           };
 
-          config = lib.mkIf config.browser.enable {
-            roles = [ "browser" ];
-            description = lib.mkDefault "browser (untrusted web browsing via waypipe)";
-            autostart = lib.mkDefault false;
-            vcpu = lib.mkDefault 6;
-            mem = lib.mkDefault 6144;
-            user = lib.mkDefault "user";
-            gpu = lib.mkDefault true;
-            hypervisor = lib.mkDefault "qemu";
-            isolated = lib.mkDefault true;
-            wgRole = lib.mkDefault "client";
-            useProxy = lib.mkDefault true;
-            guestModules = [ (mkBrowserGuest config) ];
+          config = lib.mkIf config.gui.enable {
+            roles = [ "gui" ];
+            description = mkRoleDefault "${name} (isolated GUI application via waypipe)";
+            autostart = mkRoleDefault false;
+            vcpu = mkRoleDefault 4;
+            mem = mkRoleDefault 4096;
+            user = mkRoleDefault "user";
+            gpu = mkRoleDefault true;
+            hypervisor = mkRoleDefault "qemu";
+            isolated = mkRoleDefault true;
+            wgRole = mkRoleDefault "client";
+            useProxy = mkRoleDefault true;
+            guestModules = [ (mkGuiGuest config) ];
           };
         }
       )
@@ -200,23 +178,20 @@ in
   };
 
   config = {
-    # Default single `browser` instance.
-    prefs.microvmIsolation.vms.browser.browser.enable = lib.mkDefault true;
-
     systemd.tmpfiles.rules = lib.mkIf hostCfg.enable (
-      map (
-        vm: "d ${vm.browser.downloadsDir} 0750 ${legacy.owner} ${legacy.ownerGroup} -"
-      ) enabledBrowserVms
+      map (vm: "d ${vm.gui.downloadsDir} 0750 ${legacy.owner} ${legacy.ownerGroup} -") (
+        builtins.filter (vm: vm.gui.downloadsDir != null) enabledGuiVms
+      )
     );
 
     environment.systemPackages = lib.mkIf hostCfg.enable (
       lib.concatMap (
         vmCfg:
         let
-          br = vmCfg.browser;
+          g = vmCfg.gui;
           primaryLauncher = vmLib.mkVmGuiLauncher {
             vmName = vmCfg.name;
-            defaultCommand = br.defaultCommand;
+            defaultCommand = g.defaultCommand;
           };
           wrappedApps = lib.concatLists (
             map (
@@ -239,11 +214,11 @@ in
                   inherit (app) nameSuffix;
                 }
               )
-            ) br.apps
+            ) g.apps
           );
         in
         [ primaryLauncher ] ++ wrappedApps
-      ) enabledBrowserVms
+      ) enabledGuiVms
     );
   };
 }
