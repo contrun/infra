@@ -2,6 +2,7 @@
   config,
   inputs,
   lib,
+  pkgs,
   ...
 }:
 
@@ -229,6 +230,16 @@ let
           type = lib.types.bool;
           default = profileDefaults.gpu or false;
           description = "Whether this MicroVM uses host GPU acceleration (provisions host Mesa shader cache directory).";
+        };
+        hypervisor = lib.mkOption {
+          type = lib.types.enum [
+            "cloud-hypervisor"
+            "qemu"
+            "crosvm"
+            "kvmtool"
+          ];
+          default = profileDefaults.hypervisor or "cloud-hypervisor";
+          description = "Hypervisor running this MicroVM (determines VSOCK SSH transport: vsock-mux for cloud-hypervisor, native AF_VSOCK for qemu/crosvm/kvmtool).";
         };
         isolated = lib.mkOption {
           type = lib.types.bool;
@@ -483,12 +494,28 @@ in
       #   automatically starts its dependencies first, while restarting a dependency like
       #   netproxy won't tear down running desktop VMs).
       # - Provisions writable Mesa shader caches for GPU-enabled VMs.
+      # - Grants group `kvm` read/write access to cloud-hypervisor's `notify.vsock` socket
+      #   so non-root host users in `kvm` can SSH via `vsock-mux/` without sudo.
       systemd.services = lib.mkIf cfg.enable (
         builtins.listToAttrs (
           map (
             vm:
             let
               depUnits = map (dep: "microvm@${dep}.service") vm.dependsOn;
+              isChv = vm.hypervisor == "cloud-hypervisor";
+              svcConfig =
+                lib.optionalAttrs vm.gpu {
+                  CacheDirectory = "microvm-${vm.name}";
+                  Environment = [
+                    "XDG_CACHE_HOME=/var/cache/microvm-${vm.name}"
+                    "MESA_SHADER_CACHE_DIR=/var/cache/microvm-${vm.name}/mesa"
+                  ];
+                }
+                // lib.optionalAttrs isChv {
+                  ExecStartPost = [
+                    "+${pkgs.coreutils}/bin/chmod g+rw /var/lib/microvms/${vm.name}/notify.vsock"
+                  ];
+                };
             in
             {
               name = "microvm@${vm.name}";
@@ -497,17 +524,11 @@ in
                   wants = depUnits;
                   after = depUnits;
                 }
-                // lib.optionalAttrs vm.gpu {
-                  serviceConfig = {
-                    CacheDirectory = "microvm-${vm.name}";
-                    Environment = [
-                      "XDG_CACHE_HOME=/var/cache/microvm-${vm.name}"
-                      "MESA_SHADER_CACHE_DIR=/var/cache/microvm-${vm.name}/mesa"
-                    ];
-                  };
+                // lib.optionalAttrs (svcConfig != { }) {
+                  serviceConfig = svcConfig;
                 };
             }
-          ) (builtins.filter (vm: vm.gpu || vm.dependsOn != [ ]) enabledVms)
+          ) (builtins.filter (vm: vm.gpu || vm.dependsOn != [ ] || vm.hypervisor == "cloud-hypervisor") enabledVms)
         )
       );
     }

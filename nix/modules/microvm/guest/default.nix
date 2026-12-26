@@ -54,7 +54,7 @@ let
   mkBaseGuest =
     {
       vmCfg,
-      hypervisor ? "cloud-hypervisor",
+      hypervisor ? vmCfg.hypervisor,
       gpuHostmem ? "1G",
       tapId ? vmCfg.tapId,
       extraShares ? [ ],

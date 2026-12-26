@@ -78,6 +78,7 @@ in
         mem = 6144;
         user = "user";
         gpu = true;
+        hypervisor = "qemu";
         isolated = true;
         wgRole = "client";
         useProxy = true;
@@ -96,7 +97,6 @@ in
           config = lib.mkMerge [
             (vmLib.mkBaseGuest {
               inherit vmCfg;
-              hypervisor = "qemu";
               gpuHostmem = s.gpuHostmem;
               extraShares = [
                 {

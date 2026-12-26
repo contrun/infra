@@ -27,7 +27,17 @@ let
   wgEnabled = cfg.wgProxy.enable && wgServerVms != [ ];
   defaultGw = cfg.wgProxy.defaultGateway;
 
-  mkEnsureVmSnippet = vmName: ip: ''
+  # Determine VSOCK SSH HostName matching `microvm -s`:
+  # - cloud-hypervisor exposes a Unix socket multiplexer at `/var/lib/microvms/<name>/notify.vsock`
+  # - qemu / crosvm / kvmtool expose native kernel AF_VSOCK by guest CID
+  vsockHostName =
+    vm:
+    if vm.hypervisor == "cloud-hypervisor" then
+      "vsock-mux//var/lib/microvms/${vm.name}/notify.vsock"
+    else
+      "vsock/${toString vm.cid}";
+
+  mkEnsureVmSnippet = vmName: ''
     mkdir -p "$HOME/.local/state"
     if [ ! -r "${sshPrivKey}" ]; then
       systemctl start microvm-ssh-keys.service
@@ -35,36 +45,35 @@ let
     if ! systemctl is-active --quiet "microvm@${vmName}.service"; then
       echo "Starting microvm@${vmName}..." >&2
       systemctl start "microvm@${vmName}.service"
+      for _ in $(seq 1 60); do
+        if ssh -o BatchMode=yes -o ConnectTimeout=2 "${vmName}.vm" true 2>/dev/null; then
+          break
+        fi
+        sleep 0.25
+      done
     fi
-    for _ in $(seq 1 60); do
-      if ${lib.getExe' pkgs.netcat "nc"} -z -w 1 ${ip} 22 2>/dev/null; then
-        break
-      fi
-      sleep 0.25
-    done
   '';
 
   # General Waypipe-over-VSOCK GUI launcher for any GPU-enabled MicroVM instance.
-  # - Uses direct uncompressed AF_VSOCK (`--vsock --compress none`) to avoid OpenSSH
-  #   encryption, TCP/TAP framing, and LZ4 CPU overhead on video frames.
-  # - Attaches Sway/Wayland security-context-v1 (`--secctx`) isolation.
-  # - Relies on `/etc/ssh/ssh_config.d/90-microvm-isolation.conf` for HostName, User, and SSH options.
+  # - Uses waypipe's native `waypipe --vsock -s <port> ssh` mode so waypipe itself binds the
+  #   AF_VSOCK listener BEFORE invoking ssh (completely race-free, no background process or sleep).
+  # - Runs uncompressed (`--compress none`) over AF_VSOCK with Sway security-context-v1 (`--secctx`).
+  # - Connects SSH itself over AF_VSOCK via `/etc/ssh/ssh_config.d/90-microvm-isolation.conf`.
   mkVmGuiLauncher =
     {
       name,
       vmName,
       user ? cfg.vms.${vmName}.user,
-      ip ? cfg.vms.${vmName}.ip,
       defaultCommand ? null,
       titlePrefix ? "[${vmName}] ",
       secctx ? "microvm-${vmName}",
     }:
     let
       sshTarget =
-        if user == cfg.vms.${vmName}.user && ip == cfg.vms.${vmName}.ip then
+        if user == cfg.vms.${vmName}.user then
           "${cfg.vms.${vmName}.name}.vm"
         else
-          "${user}@${ip}";
+          "${user}@${cfg.vms.${vmName}.name}.vm";
     in
     pkgs.writeShellApplication {
       inherit name;
@@ -72,7 +81,8 @@ let
         systemd
         openssh
         waypipe
-        netcat
+        iproute2
+        gnugrep
         coreutils
       ];
       text = ''
@@ -91,19 +101,12 @@ let
               fi
             ''
         }
-        ${mkEnsureVmSnippet vmName ip}
+        ${mkEnsureVmSnippet vmName}
         port=$(shuf -i 20000-60000 -n 1)
-        waypipe --vsock -s "$port" --compress none --secctx ${lib.escapeShellArg secctx} --title-prefix ${lib.escapeShellArg titlePrefix} client &
-        wp_pid=$!
-        cleanup() {
-          kill "$wp_pid" 2>/dev/null || true
-          wait "$wp_pid" 2>/dev/null || true
-        }
-        trap cleanup EXIT INT TERM
-        sleep 0.2
-        remote_cmd=$(printf '%q ' "$@")
-        # shellcheck disable=SC2029
-        ssh ${sshTarget} "exec waypipe --vsock -s 2:$port --compress none server -- $remote_cmd"
+        while ss --vsock -lnH "sport = :$port" | grep -qE ":''${port}([^0-9]|$)"; do
+          port=$(shuf -i 20000-60000 -n 1)
+        done
+        exec waypipe --vsock -s "$port" --compress none --secctx ${lib.escapeShellArg secctx} --title-prefix ${lib.escapeShellArg titlePrefix} ssh ${sshTarget} -- "$@"
       '';
     };
 
@@ -395,13 +398,6 @@ let
           exit 1
         }
 
-        vm_ip() {
-          case "$1" in
-            ${lib.concatMapStringsSep "\n" (vm: "${vm.name}) echo \"${vm.ip}\" ;;") enabledVms}
-            *) return 1 ;;
-          esac
-        }
-
         vm_gateway() {
           case "$1" in
             ${lib.concatMapStringsSep "\n" (vm: "${vm.name}) echo \"${vm.proxyGateway}\" ;;") wgClientVms}
@@ -417,13 +413,13 @@ let
         }
 
         ssh_vm() {
-          local ip="$1"
+          local vm="$1"
           shift
           mkdir -p "$HOME/.local/state"
           if [ ! -r "${sshPrivKey}" ]; then
             systemctl start microvm-ssh-keys.service
           fi
-          ssh "root@$ip" -- "$@"
+          ssh "root@''${vm}.vm" -- "$@"
         }
 
         cmd="''${1:-status}"
@@ -432,9 +428,8 @@ let
             for gw in "''${GATEWAYS[@]}"; do
               net_state=$(systemctl is-active "microvm@$gw.service" 2>/dev/null || true)
               if [ "$net_state" = "active" ]; then
-                gw_ip=$(vm_ip "$gw")
-                tun_state=$(ssh_vm "$gw_ip" "systemctl is-active sing-box.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
-                wg_srv=$(ssh_vm "$gw_ip" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
+                tun_state=$(ssh_vm "$gw" "systemctl is-active sing-box.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
+                wg_srv=$(ssh_vm "$gw" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
               else
                 tun_state="vm-stopped"
                 wg_srv="vm-stopped"
@@ -455,8 +450,7 @@ let
               st=$(systemctl is-active "microvm@$vm.service" 2>/dev/null || true)
               gw=$(vm_gateway "$vm")
               if [ "$st" = "active" ]; then
-                ip=$(vm_ip "$vm")
-                wg_st=$(ssh_vm "$ip" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
+                wg_st=$(ssh_vm "$vm" "systemctl is-active wg-proxy.service 2>/dev/null || true" 2>/dev/null || echo "unreachable")
               else
                 wg_st="vm-stopped"
               fi
@@ -482,7 +476,6 @@ let
               exec systemctl "$action" "wg-proxy-host-$gw.service"
             fi
 
-            ip=$(vm_ip "$target") || usage
             gw=$(vm_gateway "$target") || usage
             if ! systemctl is-active --quiet "microvm@$target.service"; then
               echo "microvm@$target.service is not running." >&2
@@ -492,7 +485,7 @@ let
               echo "Starting microvm@$gw.service first..." >&2
               systemctl start "microvm@$gw.service"
             fi
-            ssh_vm "$ip" "systemctl $action wg-proxy.service"
+            ssh_vm "$target" "systemctl $action wg-proxy.service"
             echo "$target: wg-proxy $cmd (via $gw)"
             ;;
 
@@ -500,22 +493,21 @@ let
             sub="''${2:-status}"
             gw="''${3:-$DEFAULT_GW}"
             is_gateway "$gw" || usage
-            gw_ip=$(vm_ip "$gw")
             if ! systemctl is-active --quiet "microvm@$gw.service"; then
               echo "microvm@$gw.service is not running." >&2
               exit 1
             fi
             case "$sub" in
               on)
-                ssh_vm "$gw_ip" "systemctl start sing-box.service"
+                ssh_vm "$gw" "systemctl start sing-box.service"
                 echo "$gw: sing-box TUN enabled"
                 ;;
               off)
-                ssh_vm "$gw_ip" "systemctl stop sing-box.service"
+                ssh_vm "$gw" "systemctl stop sing-box.service"
                 echo "$gw: sing-box TUN disabled (direct NAT forwarding)"
                 ;;
               status)
-                ssh_vm "$gw_ip" "systemctl status sing-box.service --no-pager"
+                ssh_vm "$gw" "systemctl status sing-box.service --no-pager"
                 ;;
               *) usage ;;
             esac
@@ -600,12 +592,25 @@ in
           };
         };
 
-      # Single source of truth for per-VM HostName, User, ephemeral key, and hardened SSH options.
+      # Single source of truth for per-VM SSH access:
+      # - `<name>.vm` connects directly over VSOCK via systemd-ssh-proxy (matching `microvm -s`):
+      #   `vsock-mux//var/lib/microvms/<name>/notify.vsock` for cloud-hypervisor and
+      #   `vsock/<cid>` for QEMU/crosvm/kvmtool — bypassing guest IP/firewall entirely.
+      # - `<ip>` remains available as a direct TCP fallback with the same ephemeral key.
       environment.etc."ssh/ssh_config.d/90-microvm-isolation.conf" = lib.mkIf (enabledVms != [ ]) {
         text = ''
           ${lib.concatMapStringsSep "\n" (vm: ''
-            Host ${vm.name}.vm ${vm.ip}
-              HostName ${vm.ip}
+            Host ${vm.name}.vm
+              HostName ${vsockHostName vm}
+              User ${vm.user}
+          '') enabledVms}
+          Host ${lib.concatMapStringsSep " " (vm: "${vm.name}.vm") enabledVms}
+            ProxyCommand ${pkgs.systemd}/lib/systemd/systemd-ssh-proxy %h %p
+            ProxyUseFdpass yes
+            CheckHostIP no
+
+          ${lib.concatMapStringsSep "\n" (vm: ''
+            Host ${vm.ip}
               User ${vm.user}
           '') enabledVms}
           Host ${lib.concatMapStringsSep " " (vm: "${vm.name}.vm ${vm.ip}") enabledVms}
@@ -614,6 +619,7 @@ in
             ForwardAgent no
             ForwardX11 no
             StrictHostKeyChecking no
+            LogLevel ERROR
             UserKnownHostsFile /dev/null
             ConnectTimeout 5
             ServerAliveInterval 30

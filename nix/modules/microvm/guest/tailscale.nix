@@ -191,11 +191,10 @@ in
             runtimeInputs = with pkgs; [
               systemd
               openssh
-              netcat
               coreutils
             ];
             text = ''
-              ${vmLib.mkEnsureVmSnippet vmCfg.name vmCfg.ip}
+              ${vmLib.mkEnsureVmSnippet vmCfg.name}
               remote_cmd="tailscale"
               if [ "$#" -gt 0 ]; then
                 remote_cmd="$remote_cmd $(printf '%q ' "$@")"

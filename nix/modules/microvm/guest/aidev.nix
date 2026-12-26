@@ -43,6 +43,7 @@ in
         mem = 8192;
         user = "dev";
         gpu = true;
+        hypervisor = "qemu";
         isolated = true;
         wgRole = "client";
         useProxy = true;
@@ -61,7 +62,6 @@ in
           config = lib.mkMerge [
             (vmLib.mkBaseGuest {
               inherit vmCfg;
-              hypervisor = "qemu";
               gpuHostmem = s.gpuHostmem;
               extraShares = [
                 {
@@ -207,11 +207,10 @@ in
             runtimeInputs = with pkgs; [
               systemd
               openssh
-              netcat
               coreutils
             ];
             text = ''
-              ${vmLib.mkEnsureVmSnippet vmCfg.name vmCfg.ip}
+              ${vmLib.mkEnsureVmSnippet vmCfg.name}
               if [ "$#" -eq 0 ]; then
                 exec ssh -t ${vmCfg.name}.vm "cd /workspace && exec \$SHELL -l"
               else
