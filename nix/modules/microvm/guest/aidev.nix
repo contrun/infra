@@ -212,22 +212,6 @@ in
         vmCfg:
         let
           s = resolveSettings vmCfg;
-          shellLauncher = pkgs.writeShellApplication {
-            name = "vm-${vmCfg.name}";
-            runtimeInputs = with pkgs; [
-              systemd
-              openssh
-              coreutils
-            ];
-            text = ''
-              ${vmLib.mkEnsureVmSnippet vmCfg.name}
-              if [ "$#" -eq 0 ]; then
-                exec ssh -t ${vmCfg.name}.vm "cd /workspace && exec \$SHELL -l"
-              else
-                exec ssh -t ${vmCfg.name}.vm -- "$@"
-              fi
-            '';
-          };
           guiLauncher = vmLib.mkVmGuiLauncher {
             vmName = vmCfg.name;
           };
@@ -244,7 +228,6 @@ in
           );
         in
         [
-          shellLauncher
           guiLauncher
         ]
         ++ wrappedApps
