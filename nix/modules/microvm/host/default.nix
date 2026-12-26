@@ -330,7 +330,12 @@ let
     };
 in
 {
-  imports = [ inputs.microvm.nixosModules.host ];
+  imports = [
+    inputs.microvm.nixosModules.host
+    ./hardening.nix
+    ./launchers.nix
+    ./network.nix
+  ];
 
   options.prefs.microvmIsolation = {
     enable = lib.mkEnableOption "host hardening and compartmentalized MicroVM isolation";

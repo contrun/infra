@@ -55,28 +55,6 @@
 
       fixedSystems = (import (getNixConfig "fixed-systems.nix")).systems;
 
-      readModulesDir =
-        path:
-        let
-          entries = builtins.readDir path;
-          files = builtins.concatLists (
-            builtins.map (
-              name:
-              let
-                fullPath = path + "/${name}";
-                type = entries.${name};
-              in
-              if type == "directory" then
-                readModulesDir fullPath
-              else if type == "regular" && (builtins.match ".*\\.nix$" name != null) then
-                [ fullPath ]
-              else
-                [ ]
-            ) (builtins.attrNames entries)
-          );
-        in
-        files;
-
       getExistingPaths = paths: builtins.filter builtins.pathExists paths;
 
       hostSystems = fixedSystems // {
@@ -107,12 +85,13 @@
             specialArgs = {
               inherit inputs hostname system;
             };
-            modules =
-              (readModulesDir ./nix/modules)
-              ++ (getExistingPaths [
-                (./nix/hosts + "/${hostname}.nix")
-                (./nix/hardware + "/${hostname}.nix")
-              ]);
+            modules = [
+              ./nix/modules
+            ]
+            ++ (getExistingPaths [
+              (./nix/hosts + "/${hostname}.nix")
+              (./nix/hardware + "/${hostname}.nix")
+            ]);
           };
         };
 
@@ -133,11 +112,12 @@
             extraSpecialArgs = {
               inherit inputs hostname system;
             };
-            modules =
-              (readModulesDir ./nix/home-manager)
-              ++ (getExistingPaths [
-                (./nix/hosts/home + "/${configName}.nix")
-              ]);
+            modules = [
+              ./nix/home-manager
+            ]
+            ++ (getExistingPaths [
+              (./nix/hosts/home + "/${configName}.nix")
+            ]);
           };
         };
 
@@ -341,8 +321,7 @@
           };
 
           myPackagesOverlay = self: super: {
-            myPackages =
-              inputs.self.packages.${super.stdenv.hostPlatform.system} // (super.myPackages or { });
+            myPackages = inputs.self.packages.${super.stdenv.hostPlatform.system} // (super.myPackages or { });
           };
 
           patchedPkgs = (

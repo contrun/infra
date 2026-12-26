@@ -8,6 +8,8 @@ let
   nvidiaEnabled = config.hardware.nvidia.enabled && !cfg.disable;
 in
 {
+  imports = [ ./disable.nix ];
+
   options.prefs.nvidia = {
     open = lib.mkOption {
       type = lib.types.bool;

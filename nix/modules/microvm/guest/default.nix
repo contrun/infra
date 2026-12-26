@@ -330,6 +330,14 @@ let
     };
 in
 {
+  imports = [
+    ./fileshare.nix
+    ./gui-apps.nix
+    ./gui.nix
+    ./netproxy.nix
+    ./tailscale.nix
+  ];
+
   # Expose base guest module and shared guest constants/helpers to role modules.
   config.prefs.microvmIsolation.lib = {
     inherit
