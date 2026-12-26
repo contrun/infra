@@ -38,14 +38,28 @@ let
           }
         ];
 
-        volumes = [
-          {
-            image = "${vmCfg.name}-home.img";
-            label = vmLib.mkVolumeLabel "${vmCfg.name}-home";
-            mountPoint = "/home/${vmCfg.user}";
-            size = g.homeVolumeSize;
-          }
-        ];
+        volumes =
+          [
+            {
+              image = "${vmCfg.name}-home.img";
+              label = vmLib.mkVolumeLabel "${vmCfg.name}-home";
+              mountPoint = "/home/${vmCfg.user}";
+              size = g.homeVolumeSize;
+            }
+          ]
+          ++ lib.optionals (g.writableStoreSize != null) [
+            {
+              image = "${vmCfg.name}-nix-rw.img";
+              label = vmLib.mkVolumeLabel "${vmCfg.name}-nix-rw";
+              mountPoint = "/nix/.rw-store";
+              size = g.writableStoreSize;
+            }
+          ];
+      }
+      // lib.optionalAttrs (g.writableStoreSize != null) {
+        writableStoreOverlay = "/nix/.rw-store";
+        # Avoid DB conflict with persistent writable store overlay.
+        registerClosure = false;
       };
 
       users.users.${vmCfg.user} = {
@@ -111,7 +125,7 @@ in
 {
   # Extend `vms.<name>` with typed, composable `gui.*` role options.
   # This module defines only the reusable role (no default VM instances); concrete
-  # app VMs are instantiated in `gui-apps.nix` or composed by specialized roles such as `aidev.nix`.
+  # app VMs are instantiated in `gui-apps.nix` or composed by specialized roles.
   options.prefs.microvmIsolation.vms = lib.mkOption {
     type = lib.types.attrsOf (
       lib.types.submodule (
@@ -130,6 +144,12 @@ in
               type = lib.types.ints.positive;
               default = 16384;
               description = "Persistent ext4 home volume size (in MiB) mounted at `/home/<user>`.";
+            };
+
+            writableStoreSize = lib.mkOption {
+              type = lib.types.nullOr lib.types.ints.positive;
+              default = null;
+              description = "Optional persistent ext4 writable Nix store overlay size (in MiB) mounted at `/nix/.rw-store`.";
             };
 
             gpuHostmem = lib.mkOption {

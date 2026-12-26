@@ -126,7 +126,7 @@ let
 
   # Base submodule for every MicroVM instance.
   # Individual guest modules under `nix/modules/microvm/guest/` extend `options.prefs.microvmIsolation.vms`
-  # with their own typed role options (e.g. `netproxy.*`, `tailscale.*`, `gui.*`, `aidev.*`, `fileshare.*`)
+  # with their own typed role options (e.g. `netproxy.*`, `tailscale.*`, `gui.*`, `fileshare.*`)
   # and append their guest NixOS module(s) to `guestModules`.
   baseVmSubmodule = lib.types.submodule (
     { name, config, ... }:
@@ -409,7 +409,7 @@ in
         Registry of compartmentalized MicroVM instances.
         Each guest module under `nix/modules/microvm/guest/` extends this submodule with its own
         typed role options (e.g. `netproxy.enable`, `tailscale.enable`, `gui.enable`,
-        `aidev.enable`, `fileshare.enable`), which can be instantiated multiple times or composed.
+        `fileshare.enable`), which can be instantiated multiple times or composed.
       '';
     };
 
