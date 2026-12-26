@@ -61,19 +61,17 @@ let
   # - Connects SSH itself over AF_VSOCK via `/etc/ssh/ssh_config.d/90-microvm-isolation.conf`.
   mkVmGuiLauncher =
     {
-      name,
       vmName,
+      binName ? null,
       user ? cfg.vms.${vmName}.user,
+      lockedCommand ? null,
       defaultCommand ? null,
       titlePrefix ? "[${vmName}] ",
       secctx ? "microvm-${vmName}",
     }:
     let
-      sshTarget =
-        if user == cfg.vms.${vmName}.user then
-          "${cfg.vms.${vmName}.name}.vm"
-        else
-          "${user}@${cfg.vms.${vmName}.name}.vm";
+      name = if binName != null then binName else "vm-${vmName}-gui";
+      sshTarget = "${user}@${cfg.vms.${vmName}.name}.vm";
     in
     pkgs.writeShellApplication {
       inherit name;
@@ -87,7 +85,11 @@ let
       ];
       text = ''
         ${
-          if defaultCommand == null then
+          if lockedCommand != null then
+            ''
+              set -- ${lib.escapeShellArgs (lib.toList lockedCommand)} "$@"
+            ''
+          else if defaultCommand == null then
             ''
               if [ "$#" -eq 0 ]; then
                 echo "Usage: ${name} <command> [args...]" >&2
@@ -305,6 +307,7 @@ let
       user ? cfg.vms.${vmName}.user,
       launcher ? null,
       binName ? null,
+      lockedCommand ? null,
       defaultCommand ? null,
       desktopFile ? null,
       desktopName ? null,
@@ -312,14 +315,20 @@ let
       extraKeywords ? [ ],
     }:
     let
+      shouldBuildLauncher = launcher == null;
       resolvedLauncher =
-        if launcher != null then
-          launcher
-        else
+        if shouldBuildLauncher then
           mkVmGuiLauncher {
-            name = if binName != null then binName else "vm-${vmName}-gui";
-            inherit vmName user defaultCommand;
-          };
+            inherit
+              vmName
+              binName
+              user
+              lockedCommand
+              defaultCommand
+              ;
+          }
+        else
+          launcher;
       desktop = mkVmDesktopEntry {
         inherit
           pkg
@@ -333,7 +342,7 @@ let
         launcher = resolvedLauncher;
       };
     in
-    lib.optional (binName != null && launcher == null) resolvedLauncher ++ [ desktop ];
+    lib.optional shouldBuildLauncher resolvedLauncher ++ [ desktop ];
 
   vmCtl =
     vmName:

@@ -19,23 +19,29 @@ let
     in
     {
       downloadsDir =
-        s.downloadsDir
-          or (if isDefault then "${vmLib.ownerHome}/Downloads/browser-vm" else "${vmLib.ownerHome}/Downloads/${vmCfg.name}-vm");
+        s.downloadsDir or (
+          if isDefault then
+            "${vmLib.ownerHome}/Downloads/browser-vm"
+          else
+            "${vmLib.ownerHome}/Downloads/${vmCfg.name}-vm"
+        );
       homeVolumeSize = s.homeVolumeSize or 16384;
       gpuHostmem = s.gpuHostmem or "2G";
       defaultCommand = s.defaultCommand or "firefox-devedition";
       extraPackages = s.extraPackages or (_: [ ]);
       apps =
         s.apps or [
-          {
+          rec {
             pkg = pkgs.firefox-devedition;
-            desktopId = if isDefault then "vm-firefox" else "vm-${vmCfg.name}-firefox";
-            defaultCommand = "firefox-devedition";
+            desktopId = if isDefault then "vm-firefox" else "vm-firefox-${vmCfg.name}";
+            lockedCommand = "firefox-devedition";
+            binName = desktopId;
           }
-          {
+          rec {
             pkg = pkgs.chromium;
-            desktopId = if isDefault then "vm-chromium" else "vm-${vmCfg.name}-chromium";
-            defaultCommand = "chromium";
+            desktopId = if isDefault then "vm-chromium" else "vm-chromium-${vmCfg.name}";
+            lockedCommand = "chromium";
+            binName = desktopId;
           }
         ];
     };
@@ -66,7 +72,8 @@ in
         { vmCfg }:
         let
           s = resolveSettings vmCfg;
-          extraPkgs = if builtins.isFunction s.extraPackages then s.extraPackages guestPkgs else s.extraPackages;
+          extraPkgs =
+            if builtins.isFunction s.extraPackages then s.extraPackages guestPkgs else s.extraPackages;
         in
         {
           pkgs = guestPkgs;
@@ -166,9 +173,9 @@ in
     prefs.microvmIsolation.vms.browser.profile = lib.mkDefault "browser";
 
     systemd.tmpfiles.rules = lib.mkIf cfg.enable (
-      map (
-        vm: "d ${(resolveSettings vm).downloadsDir} 0750 ${legacy.owner} ${legacy.ownerGroup} -"
-      ) (builtins.filter (vm: vm.enable && vm.profile == "browser") (builtins.attrValues cfg.vms))
+      map (vm: "d ${(resolveSettings vm).downloadsDir} 0750 ${legacy.owner} ${legacy.ownerGroup} -") (
+        builtins.filter (vm: vm.enable && vm.profile == "browser") (builtins.attrValues cfg.vms)
+      )
     );
 
     environment.systemPackages = lib.mkIf cfg.enable (
@@ -177,7 +184,6 @@ in
         let
           s = resolveSettings vmCfg;
           primaryLauncher = vmLib.mkVmGuiLauncher {
-            name = "vm-${vmCfg.name}";
             vmName = vmCfg.name;
             defaultCommand = s.defaultCommand;
           };
@@ -185,12 +191,9 @@ in
             map (
               app:
               vmLib.mkVmApp (
-                (builtins.removeAttrs app [ "usePrimaryLauncher" ])
+                app
                 // {
                   vmName = vmCfg.name;
-                }
-                // lib.optionalAttrs (app.usePrimaryLauncher or false) {
-                  launcher = primaryLauncher;
                 }
               )
             ) s.apps

@@ -25,10 +25,11 @@ let
       extraPackages = s.extraPackages or (_: [ ]);
       apps =
         s.apps or [
-          {
+          rec {
             pkg = pkgs.zed-editor;
             desktopId = if isDefault then "vm-zed" else "vm-zed-${vmCfg.name}";
-            defaultCommand = "zeditor";
+            lockedCommand = "zeditor";
+            binName = desktopId;
           }
         ];
     };
@@ -228,14 +229,13 @@ in
             '';
           };
           guiLauncher = vmLib.mkVmGuiLauncher {
-            name = "vm-${vmCfg.name}-gui";
             vmName = vmCfg.name;
           };
           wrappedApps = lib.concatLists (
             map (
               app:
               vmLib.mkVmApp (
-                (builtins.removeAttrs app [ "usePrimaryLauncher" ])
+                app
                 // {
                   vmName = vmCfg.name;
                 }
